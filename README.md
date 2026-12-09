@@ -11,6 +11,9 @@ This repository merges the two previous NaagMoney repositories into one:
 
 ```
 latest-naagmoney/
+├── preview/                  # PLAYABLE single-file preview of the new core logic
+│   ├── index.html            # (open directly or use the deployed URL in preview/README.md)
+│   └── README.md             # constant-by-constant mapping to the repo engine
 ├── website/
 │   ├── venom-arena-client/   # Next.js 16 web app (game client + REST API + admin)
 │   ├── venom-arena-server/   # Bun WebSocket game server (20Hz authoritative sim)
@@ -28,6 +31,16 @@ latest-naagmoney/
     ├── assets/               # icons + SFX
     └── eas.json              # EAS cloud build profiles
 ```
+
+## Try the new gameplay now
+
+The transplanted **Neon Serpents** core (snake movement, food, death, boost, bots,
+appearance, background) is playable instantly as a single-file preview:
+
+> **https://naagmoney-preview-oapr.zai-ai.site**
+
+No build, no login — open and play. Every tuning value in the preview matches the
+server lockstep constants (see `preview/README.md` for the exact mapping table).
 
 ## What was deduplicated during the merge
 

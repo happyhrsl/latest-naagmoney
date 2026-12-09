@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>NaagMoney — New Core Logic Preview</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#161c22; font-family:'Segoe UI',system-ui,-apple-system,sans-serif; }
+  #game { position:absolute; inset:0; display:block; cursor:crosshair; touch-action:none; }
+
+  /* ---------- HUD ---------- */
+  #hud { position:absolute; top:10px; left:12px; color:#cfe6ff; font-size:14px; pointer-events:none; text-shadow:0 1px 4px #000; z-index:5; }
+  #hud b { color:#ffd76a; font-size:18px; }
+  #board { position:absolute; top:10px; right:12px; min-width:190px; background:rgba(10,14,18,.62); border:1px solid rgba(140,160,180,.25); border-radius:10px; padding:8px 12px; color:#dfeaff; font-size:12.5px; z-index:5; pointer-events:none; backdrop-filter:blur(4px); }
+  #board h3 { font-size:11px; letter-spacing:2px; color:#8fb3d8; margin-bottom:6px; font-weight:600; }
+  #board .row { display:flex; justify-content:space-between; gap:14px; padding:1.5px 0; }
+  #board .row.me { color:#ffd76a; font-weight:700; }
+  #feed { position:absolute; bottom:12px; right:12px; color:#9fc3ff; font-size:12px; text-align:right; z-index:5; pointer-events:none; text-shadow:0 1px 3px #000; }
+  #feed div { opacity:.9; margin-top:3px; }
+  #minimap { position:absolute; bottom:12px; left:12px; width:140px; height:140px; border-radius:50%; border:1px solid rgba(140,160,180,.3); background:rgba(10,14,18,.55); z-index:5; pointer-events:none; }
+
+  /* ---------- Overlays ---------- */
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:10; background:radial-gradient(ellipse at 50% 40%, rgba(22,28,34,.88), rgba(10,13,16,.96)); }
+  .overlay h1 { color:#ffd76a; font-size:44px; letter-spacing:3px; text-shadow:0 0 26px rgba(255,190,60,.45); margin-bottom:6px; }
+  .overlay h2 { color:#e8f1ff; font-size:15px; font-weight:400; margin-bottom:26px; opacity:.85; }
+  .panel { background:rgba(16,22,28,.88); border:1px solid rgba(140,160,180,.3); border-radius:14px; padding:26px 34px; text-align:center; box-shadow:0 10px 50px rgba(0,0,0,.6); }
+  #nameInput { background:#1a232c; border:1px solid rgba(140,160,180,.4); color:#eaf3ff; font-size:16px; padding:10px 16px; border-radius:8px; width:240px; text-align:center; outline:none; margin-bottom:14px; }
+  .btn { background:linear-gradient(180deg,#2f7dff,#1c56c8); color:#fff; border:none; font-size:17px; font-weight:700; letter-spacing:1px; padding:12px 44px; border-radius:10px; cursor:pointer; box-shadow:0 4px 18px rgba(47,125,255,.4); transition:transform .12s; }
+  .btn:hover { transform:scale(1.05); }
+  .skins { display:flex; gap:10px; justify-content:center; margin:6px 0 20px; }
+  .skin { width:38px; height:38px; border-radius:50%; cursor:pointer; border:3px solid transparent; box-shadow:0 0 12px rgba(0,0,0,.5); }
+  .skin.sel { border-color:#fff; }
+  .hint { color:#9db6cc; font-size:12px; margin-top:16px; line-height:1.7; }
+  #deathStats { color:#dfeaff; font-size:15px; margin-bottom:18px; line-height:1.9; }
+  #deathStats span { color:#ffd76a; font-weight:700; }
+  .tag { display:inline-block; margin-top:18px; color:#7a92a8; font-size:11px; letter-spacing:1px; }
+  #boostBtn { position:absolute; bottom:26px; right:26px; width:92px; height:92px; border-radius:50%; z-index:6; background:radial-gradient(circle at 35% 30%, rgba(120,190,255,.45), rgba(20,60,140,.55)); border:2px solid rgba(140,200,255,.6); color:#eaf6ff; font-weight:800; font-size:14px; letter-spacing:1px; display:none; user-select:none; -webkit-user-select:none; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="hud">SCORE <b id="hScore">0</b> &nbsp;|&nbsp; LENGTH <b id="hLen">4</b></div>
+<div id="board"><h3>LEADERBOARD</h3><div id="boardRows"></div></div>
+<div id="feed"></div>
+<canvas id="minimap" width="140" height="140"></canvas>
+<button id="boostBtn">BOOST</button>
+
+<div id="startOverlay" class="overlay">
+  <h1>NAAGMONEY</h1>
+  <h2>New core logic preview — exact repo tuning (Neon Serpents transplant)</h2>
+  <div class="panel">
+    <input id="nameInput" maxlength="14" placeholder="Your name" value="">
+    <div class="skins" id="skinRow"></div>
+    <button class="btn" id="playBtn">PLAY</button>
+    <div class="hint">
+      Desktop: move mouse to steer &nbsp;•&nbsp; hold LEFT CLICK or SPACE to boost<br>
+      Mobile: drag to steer &nbsp;•&nbsp; BOOST button on the right<br>
+      Boost burns 12 score/sec and drops orbs behind you. Kill snakes to eat their corpse.
+    </div>
+  </div>
+  <div class="tag">Values match latest-naagmoney commit d1967f2 (server lockstep constants)</div>
+</div>
+
+<div id="deathOverlay" class="overlay" style="display:none">
+  <div class="panel">
+    <h1 style="font-size:34px">ELIMINATED</h1>
+    <div id="deathStats"></div>
+    <button class="btn" id="againBtn">PLAY AGAIN</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+/* =====================================================================
+   NAAGMONEY — NEW CORE LOGIC PREVIEW
+   Faithful browser replica of the transplanted "Neon Serpents" engine in
+   happyhrsl/latest-naagmoney (commit d1967f2), all constants from:
+     website/venom-arena-server/src/lib/snake/config.ts
+     website/venom-arena-server/src/game-server/index.ts
+   1. Snake logic  : mass-based turn rate max(0.035, 0.11/(1+sqrt(score)/55))
+                     rad per 60Hz tick; BASE_SPEED 2.4 -> 144 px/s,
+                     BOOST_SPEED 5.52 -> 331.2 px/s (2.3x); boost does NOT
+                     widen the turn; no ramp/coil smoothing.
+   2. Food logic   : 2400-orb density in 6000-radius arena, orb radii
+                     [2,3,4] values [1,3,5], magnet radius bodyR+70,
+                     pull 90->360 px/s, 3-layer glow + breathing pulse.
+   3. Death logic  : head-vs-body, head-vs-head (smaller dies), border
+                     death; corpse = slots min(pathPoints,120) split
+                     40% large / 30% med / 30% small along the body arc,
+                     full score payout as stacked orb value.
+   4. Boost logic  : cost 12 score/sec (1 point per 5 ticks @20Hz),
+                     drops 1 orb every 160 ms behind the tail.
+   5. Bot logic    : 6 personalities (predator/interceptor/grazer/coiler/
+                     baiter/trapper), half the bots boost (fraction 0.5),
+                     20 s respawn, safe spawn 400 px.
+   6. Appearance   : body radius 3 + 2.36*ln(1+s/300) + 0.65*ln(1+s/1e5),
+                     body length 4 + 45*ln(1+s/800), gradient body, eyes,
+                     name tags, boost aura.
+   7. Background   : hex-tile floor (#161c22 base, #0e1216 fill, #1f2830
+                     bevel, 26 px circumradius), red boundary ring,
+                     camera zoom max(0.15, 2.1 - growth*0.12).
+   ===================================================================== */
+
+const TAU = Math.PI * 2;
+/* ---- constants (server lockstep values) ---- */
+const CONFIG_BASE_SPEED  = 2.4;          // px per 60Hz tick
+const CONFIG_BOOST_SPEED = 5.52;         // px per 60Hz tick (2.3x)
+const BASE_SPEED  = CONFIG_BASE_SPEED  * 60;   // 144 px/s
+const BOOST_SPEED = CONFIG_BOOST_SPEED * 60;   // 331.2 px/s
+const BOOST_MIN_SCORE = 1;
+const BOOST_COST_PER_SEC = 12;           // 1 point per 5 ticks @20Hz
+const BOOST_DROP_INTERVAL = 160;         // ms
+const BOOST_DROP_VALUE = 2;
+const WORLD_R = 6000;                    // spawnRadius (arena radius)
+const FOOD_TARGET = 2400;                // foodDensityTarget
+const FOOD_RADII = [2,3,4];
+const FOOD_VALUES = [1,3,5];
+const FOOD_MAGNET_PULL_RADIUS = 70;      // beyond body radius
+const FOOD_MAGNET_DEATH_RADIUS = 12;
+const FOOD_MAGNET_MIN_SPEED = 90;        // 4.5 px/tick @60Hz
+const FOOD_MAGNET_MAX_SPEED = 360;       // 18 px/tick @60Hz
+const BOT_COUNT = 25;
+const BOT_NO_BOOST_FRACTION = 0.5;       // half the bots never boost
+const BOT_RESPAWN_DELAY = 20;            // seconds
+const SAFE_SPAWN_DIST = 400;
+const CORPSE_SLOT_CAP = 120;
+const SNAKE_RADIUS_MIN = 3, RG1 = 2.36, RO1 = 300, RG2 = 0.65, RO2 = 100000;
+const START_LENGTH = 4, LG_RATE = 45, LG_OFFSET = 800;
+const ARC_PER_POINT = 7.2;               // ~BASE_SPEED per 20Hz tick spacing
+const CAMERA_BASE_ZOOM = 2.1, CAMERA_ZOOM_MIN = 0.15;
+const BOTS = ['VIPER','COBRA','MAMBA','KRAIT','ANACONDA','TAIPAN','ADDER','BOA','PYTHON','ASP','RATTLER','SIDEWINDER','FANG','HISS','NAGINI','BASILISK','HYDRA','SPECTRE','MOAMBA','KINGBRA'];
+const BOT_TYPES = ['predator','interceptor','grazer','coiler','baiter','trapper'];
+
+const rand = (a,b) => a + Math.random()*(b-a);
+const clamp = (v,a,b) => v<a?a:v>b?b:v;
+const dist2 = (ax,ay,bx,by) => { const dx=ax-bx, dy=ay-by; return dx*dx+dy*dy; };
+
+/* ---- exact repo formulas ---- */
+const computeBodyRadius = s => SNAKE_RADIUS_MIN + RG1*Math.log(1+s/RO1) + RG2*Math.log(1+s/RO2);
+const computeBodyLength = s => Math.floor(START_LENGTH + LG_RATE*Math.log(1+s/LG_OFFSET));
+const computeTurnRate   = s => Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(s,0))/55)); // rad per 60Hz tick
+function computeZoom(s){
+  const len = Math.max(computeBodyLength(s), START_LENGTH);
+  const rad = Math.max(computeBodyRadius(s), SNAKE_RADIUS_MIN);
+  const growth = Math.log2(len/START_LENGTH) + Math.log2(rad/SNAKE_RADIUS_MIN)*0.8;
+  return Math.max(CAMERA_ZOOM_MIN, CAMERA_BASE_ZOOM - growth*0.12);
+}
+
+/* ================== canvas ================== */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const mmCanvas = document.getElementById('minimap');
+const mmCtx = mmCanvas.getContext('2d');
+let W=0, H=0, DPR=1;
+function resize(){ DPR=Math.min(window.devicePixelRatio||1,2); W=innerWidth; H=innerHeight; canvas.width=W*DPR; canvas.height=H*DPR; canvas.style.width=W+'px'; canvas.style.height=H+'px'; }
+window.addEventListener('resize', resize); resize();
+
+/* ================== skins ================== */
+const SKINS = [
+  { name:'Emerald',  hue:150, hue2:95  },
+  { name:'Sapphire', hue:210, hue2:260 },
+  { name:'Inferno',  hue:8,   hue2:38  },
+  { name:'Violet',   hue:285, hue2:330 },
+  { name:'Venom',    hue:95,  hue2:170 },
+];
+let selectedSkin = 0;
+
+/* ================== state ================== */
+let snakes = [], foods = [], mySnake = null, playing=false, camX=0, camY=0, camScale=1, gameTime=0;
+let nextBotId = 1;
+const feedEl = document.getElementById('feed');
+let feedTimer = 0;
+function addFeed(html){ const d=document.createElement('div'); d.innerHTML=html; feedEl.prepend(d); while(feedEl.children.length>4) feedEl.lastChild.remove(); feedTimer=6; }
+
+/* ================== food ================== */
+const FOOD_HUES = [48, 150, 195, 288, 22, 90];
+function randomFoodColor(){ return FOOD_HUES[(Math.random()*FOOD_HUES.length)|0]; }
+function spawnFood(x,y,size,value,hue){
+  foods.push({ x, y, size, value, radius: FOOD_RADII[size], hue: hue===undefined?randomFoodColor():hue, phase: rand(0,TAU), vx:0, vy:0 });
+}
+function spawnRandomFood(x,y){
+  const roll = Math.random();
+  const size = roll<0.55 ? 0 : roll<0.85 ? 1 : 2;
+  spawnFood(x, y, size, FOOD_VALUES[size]);
+}
+/* pre-rendered glow sprites: [size][hue] */
+const orbSprites = {};
+function orbSprite(size, hue){
+  const key = size+'_'+hue;
+  if(orbSprites[key]) return orbSprites[key];
+  const r = FOOD_RADII[size];
+  const pad = r*7;
+  const c = document.createElement('canvas');
+  c.width = c.height = Math.ceil(pad*2);
+  const g = c.getContext('2d');
+  const cx = pad, cy = pad;
+  // halo (additive outer glow)
+  let gr = g.createRadialGradient(cx,cy,r*0.5, cx,cy,r*6);
+  gr.addColorStop(0, `hsla(${hue},95%,62%,0.30)`);
+  gr.addColorStop(1, `hsla(${hue},95%,62%,0)`);
+  g.fillStyle = gr; g.beginPath(); g.arc(cx,cy,r*6,0,TAU); g.fill();
+  // mid glow
+  gr = g.createRadialGradient(cx,cy,r*0.4, cx,cy,r*2.4);
+  gr.addColorStop(0, `hsla(${hue},95%,64%,0.55)`);
+  gr.addColorStop(1, `hsla(${hue},95%,64%,0)`);
+  g.fillStyle = gr; g.beginPath(); g.arc(cx,cy,r*2.4,0,TAU); g.fill();
+  // core
+  gr = g.createRadialGradient(cx-r*0.35, cy-r*0.35, r*0.1, cx,cy,r);
+  gr.addColorStop(0, `hsl(${hue},100%,88%)`);
+  gr.addColorStop(0.55, `hsl(${hue},95%,62%)`);
+  gr.addColorStop(1, `hsl(${hue},90%,45%)`);
+  g.fillStyle = gr; g.beginPath(); g.arc(cx,cy,r,0,TAU); g.fill();
+  // white specular
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  g.beginPath(); g.arc(cx-r*0.3, cy-r*0.3, r*0.3, 0, TAU); g.fill();
+  orbSprites[key] = { c, pad };
+  return orbSprites[key];
+}
+
+/* ================== snakes ================== */
+function makeSnake(name, skinIdx, isBot, x, y, score, botType){
+  const skin = SKINS[skinIdx % SKINS.length];
+  const s = {
+    id: isBot ? ('bot'+(nextBotId++)) : 'me',
+    name, skin, isBot, alive:true, botType: botType||'grazer',
+    x, y, angle: rand(0,TAU), targetAngle: 0,
+    score, boosting:false, wasBoosting:false,
+    path: [], pathArc: 0,
+    kills:0, boostDropT:0, boostCostAccum:0,
+    brain: null, respawnT: 0, shield: 3.0, spawnT: 0,
+    canBoostBot: true,
+  };
+  s.targetAngle = s.angle;
+  if(isBot){
+    s.brain = makeBrain(botType);
+    s.canBoostBot = Math.random() > BOT_NO_BOOST_FRACTION;  // fraction 0.5 never boost
+  }
+  return s;
+}
+function initPath(s){
+  s.path = [];
+  const segs = computeBodyLength(s.score);
+  for(let i=0;i<segs;i++) s.path.push({x: s.x - Math.cos(s.angle)*i*ARC_PER_POINT, y: s.y - Math.sin(s.angle)*i*ARC_PER_POINT});
+  s.pathArc = segs*ARC_PER_POINT;
+}
+function safeSpawnPoint(){
+  for(let tries=0;tries<SAFE_SPAWN_ATTEMPTS_MAX;tries++){
+    const a=rand(0,TAU), rr=Math.sqrt(Math.random())*WORLD_R*0.85;
+    const x=Math.cos(a)*rr, y=Math.sin(a)*rr;
+    let ok=true;
+    for(const s of snakes){ if(s.alive && dist2(x,y,s.x,s.y) < SAFE_SPAWN_DIST*SAFE_SPAWN_DIST*4){ ok=false; break; } }
+    if(ok) return {x,y};
+  }
+  const a=rand(0,TAU), rr=Math.sqrt(Math.random())*WORLD_R*0.6;
+  return {x:Math.cos(a)*rr, y:Math.sin(a)*rr};
+}
+const SAFE_SPAWN_ATTEMPTS_MAX = 100; // SAFE_SPAWN_ATTEMPTS
+
+/* ================== BOT AI — 6 personalities ================== */
+function makeBrain(type){
+  // type: predator | interceptor | grazer | coiler | baiter | trapper
+  const traits = {
+    predator:    { aggr:0.95, huntR:900, flee:0.35 },
+    interceptor: { aggr:0.85, huntR:1100, flee:0.45 },
+    grazer:      { aggr:0.10, huntR:0,    flee:0.8  },
+    coiler:      { aggr:0.75, huntR:600,  flee:0.4  },
+    baiter:      { aggr:0.55, huntR:750,  flee:0.55 },
+    trapper:     { aggr:0.65, huntR:800,  flee:0.5  },
+  }[type] || { aggr:0.4, huntR:600, flee:0.6 };
+  return { type, ...traits, state:'graze', stateT: rand(0.5,2), wanderA: rand(0,TAU), wanderT: 0, boostT:0 };
+}
+function updateBot(s, dt){
+  const b = s.brain;
+  b.stateT -= dt; b.wanderT -= dt; b.boostT -= dt;
+  const myR = computeBodyRadius(s.score);
+
+  /* perceive */
+  let threat=null, threatD=Infinity, prey=null, preyD=Infinity;
+  for(const o of snakes){
+    if(o===s || !o.alive) continue;
+    const d2 = dist2(s.x,s.y,o.x,o.y);
+    const oR = computeBodyRadius(o.score);
+    if(o.score > s.score*1.25){
+      const danger = (oR*8 + myR*5 + (o.boosting?150:0));
+      if(d2 < danger*danger && d2<threatD){ threatD=d2; threat=o; }
+    }
+    if(b.aggr>0.2 && o.score < s.score*0.72 && d2 < b.huntR*b.huntR && d2<preyD){ preyD=d2; prey=o; }
+  }
+  let bestFood=null, bestScore=0;
+  for(const f of foods){
+    const d2 = dist2(s.x,s.y,f.x,f.y);
+    if(d2 < 1100*1100){
+      const sc = f.value / (1 + Math.sqrt(d2)*0.02);
+      if(sc>bestScore){ bestScore=sc; bestFood=f; }
+    }
+  }
+
+  /* decide */
+  if(b.stateT<=0){
+    b.stateT = rand(0.7,1.8);
+    if(threat && threatD < (600+b.flee*600)**2) b.state='flee';
+    else if(prey && Math.random() < b.aggr) b.state = (b.type==='interceptor')?'intercept':(b.type==='coiler'?'coil':'hunt');
+    else if(bestFood) b.state='graze';
+    else b.state='wander';
+  }
+
+  let desired = s.angle, wantBoost=false;
+  const visLen = s.pathArc;
+
+  if(b.state==='flee' && threat){
+    desired = Math.atan2(s.y-threat.y, s.x-threat.x) + 0.4*Math.sin(gameTime*2.3 + s.id.length);
+    wantBoost = b.aggr > 0.3 && threatD < 350*350;
+  } else if((b.state==='hunt'||b.state==='intercept'||b.state==='coil') && prey){
+    if(b.state==='intercept'){
+      // aim far ahead of prey heading to cut it off
+      const lead = clamp(visLen*0.9, 60, 320);
+      desired = Math.atan2(prey.y + Math.sin(prey.angle)*lead - s.y, prey.x + Math.cos(prey.angle)*lead - s.x);
+    } else if(b.state==='coil'){
+      // orbit around prey head tightening the loop
+      const ang = Math.atan2(s.y-prey.y, s.x-prey.x) + 1.25;
+      const orbit = 90 + myR*3;
+      desired = Math.atan2(prey.y + Math.sin(ang)*orbit - s.y, prey.x + Math.cos(ang)*orbit - s.x);
+    } else {
+      const lead = clamp(visLen*0.4, 30, 160);
+      desired = Math.atan2(prey.y + Math.sin(prey.angle)*lead - s.y, prey.x + Math.cos(prey.angle)*lead - s.x);
+    }
+    wantBoost = preyD < 260*260;
+  } else if(b.state==='graze' && bestFood){
+    desired = Math.atan2(bestFood.y-s.y, bestFood.x-s.x);
+  } else {
+    if(b.wanderT<=0){ b.wanderA = rand(0,TAU); b.wanderT = rand(1,2.4); }
+    desired = b.wanderA;
+  }
+
+  /* border avoidance */
+  const dc = Math.sqrt(s.x*s.x + s.y*s.y);
+  if(dc > WORLD_R-350){
+    const inward = Math.atan2(-s.y,-s.x);
+    desired = inward;   // turn home hard near the wall
+    if(dc > WORLD_R-160) wantBoost=false;
+  }
+
+  /* body avoidance: probe ahead */
+  const probe = 60 + myR*8;
+  for(let k=-1;k<=1;k+=2){
+    const pa = s.angle + k*0.55;
+    const px = s.x + Math.cos(pa)*probe, py = s.y + Math.sin(pa)*probe;
+    for(const o of snakes){
+      if(o===s || !o.alive) continue;
+      const segs = o.path;
+      for(let i=0;i<segs.length;i+=4){
+        if(dist2(px,py,segs[i].x,segs[i].y) < (myR+computeBodyRadius(o.score)+4)**2){
+          desired = s.angle - k*1.1; k=9; break;
+        }
+      }
+      if(k===9) break;
+    }
+  }
+
+  s.targetAngle = desired;
+  s.boosting = wantBoost && b.aggr>0.15 && s.canBoostBot && s.score > BOOST_MIN_SCORE+6;
+}
+
+/* ================== simulation ================== */
+function killSnake(s, killer){
+  if(s.shield > 0) return;
+  s.alive = false;
+  corpseScatter(s);
+  if(killer && killer!==s){ killer.kills++; }
+  if(s===mySnake){ playing=false; showDeath(killer); }
+  const kn = killer ? killer.name : 'the arena wall';
+  addFeed('<b style="color:#ffd76a">'+s.name+'</b> eliminated by <b style="color:#9fe0ff">'+kn+'</b>');
+  s.respawnT = BOT_RESPAWN_DELAY;
+}
+
+/* Death logic: fixed slot mix 40% large / 30% med / 30% small (capped by
+   path points and 120), FULL score payout stacked as per-orb value,
+   distributed along the visual body arc (server killSnake lockstep). */
+function corpseScatter(s){
+  const dropValue = Math.max(1, Math.round(s.score));
+  const maxFood = Math.max(1, s.path.length);
+  const slotCount = Math.min(maxFood, CORPSE_SLOT_CAP, 2400 - foods.length > 3 ? 120 : Math.max(3, 2400-foods.length));
+  const largeCount = Math.max(1, Math.floor(slotCount*0.4));
+  const medCount   = Math.max(1, Math.floor(slotCount*0.3));
+  const smallCount = Math.max(1, slotCount - largeCount - medCount);
+  const sizes = [];
+  for(let i=0;i<largeCount;i++) sizes.push(2);
+  for(let i=0;i<medCount;i++) sizes.push(1);
+  for(let i=0;i<smallCount;i++) sizes.push(0);
+  for(let i=sizes.length-1;i>0;i--){ const j=(Math.random()*(i+1))|0; const t=sizes[i]; sizes[i]=sizes[j]; sizes[j]=t; }
+  const total = sizes.length;
+  const visualArc = Math.max(1, s.pathArc);
+  const arcPer = total>1 ? visualArc/(total-1) : 0;
+  const perOrb = Math.floor(dropValue/total);
+  let leftover = dropValue - perOrb*total;
+  for(let i=0;i<total;i++){
+    const d = i*arcPer;
+    // walk path buffer by arc distance
+    let px = s.x, py = s.y, acc = 0;
+    if(d>0){
+      acc = 0; px = s.path[0].x; py = s.path[0].y;
+      for(let j=1;j<s.path.length;j++){
+        const q = s.path[j], p = s.path[j-1];
+        const seg = Math.sqrt(dist2(p.x,p.y,q.x,q.y));
+        if(acc+seg >= d){ const t=(d-acc)/seg; px = p.x+(q.x-p.x)*t; py = p.y+(q.y-p.y)*t; break; }
+        acc += seg; px=q.x; py=q.y;
+      }
+    }
+    const jitter = i===0 ? 0 : 6;
+    const value = Math.max(1, perOrb + (leftover>0 ? (leftover--, 1) : 0));
+    spawnFood(px+rand(-jitter,jitter), py+rand(-jitter,jitter), sizes[i], value, randomFoodColor());
+  }
+}
+
+function stepSnake(s, dt){
+  if(!s.alive) return;
+  if(s.shield > 0) s.shield -= dt;
+  s.spawnT += dt;
+
+  /* Snake logic — exact server turn model: clamped angular step */
+  const maxTurn = computeTurnRate(s.score) * 60 * dt;   // rad this frame
+  let diff = s.targetAngle - s.angle;
+  diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+  const clamped = Math.max(-maxTurn, Math.min(maxTurn, diff));
+  s.angle += clamped;
+  if(s.angle > Math.PI) s.angle -= TAU; else if(s.angle < -Math.PI) s.angle += TAU;
+
+  /* Boost logic — 12 score/sec, 1 orb drop every 160ms (only while boosting) */
+  const canBoost = s.boosting && s.score >= BOOST_MIN_SCORE;
+  if(canBoost){
+    s.boostCostAccum += BOOST_COST_PER_SEC*dt;
+    if(s.boostCostAccum >= 1){ const burn = Math.floor(s.boostCostAccum); s.boostCostAccum -= burn; s.score = Math.max(0, s.score - burn); }
+    s.boostDropT += dt*1000;
+    if(s.boostDropT >= BOOST_DROP_INTERVAL){
+      s.boostDropT = 0;
+      const tail = s.path[s.path.length-1];
+      spawnFood(tail.x+rand(-3,3), tail.y+rand(-3,3), Math.random()<0.5?0:1, BOOST_DROP_VALUE, s.skin.hue);
+    }
+  } else { s.boostDropT = 0; s.boostCostAccum = 0; }
+  s.wasBoosting = canBoost; s.boosting = canBoost;
+
+  const speed = canBoost ? BOOST_SPEED : BASE_SPEED;
+  const move = speed*dt;
+  s.x += Math.cos(s.angle)*move;
+  s.y += Math.sin(s.angle)*move;
+
+  /* path buffer — prepend when moved >= ARC_PER_POINT/2, trim to visual arc */
+  const head = s.path[0];
+  const d = Math.sqrt(dist2(s.x,s.y,head.x,head.y));
+  if(d >= ARC_PER_POINT*0.5){
+    const steps = Math.max(1, Math.round(d/(ARC_PER_POINT*0.5)));
+    for(let i=steps;i>=1;i--){
+      const t=i/steps;
+      s.path.unshift({x: head.x+(s.x-head.x)*t, y: head.y+(s.y-head.y)*t});
+    }
+  }
+  // trim to target visual arc (computeBodyLength * ARC_PER_POINT)
+  const targetArc = computeBodyLength(s.score)*ARC_PER_POINT;
+  let acc=0, cut=s.path.length;
+  for(let i=1;i<s.path.length;i++){
+    acc += Math.sqrt(dist2(s.path[i-1].x,s.path[i-1].y,s.path[i].x,s.path[i].y));
+    if(acc >= targetArc){ cut=i+1; break; }
+  }
+  if(cut < s.path.length) s.path.length = cut;
+  s.pathArc = Math.min(acc, targetArc);
+
+  /* border death — death on touch */
+  if(Math.sqrt(s.x*s.x+s.y*s.y) >= WORLD_R){ killSnake(s, null); }
+}
+
+/* collision + food eating (magnet/vacuum) */
+function collide(dt){
+  for(const s of snakes){
+    if(!s.alive) continue;
+    const r = computeBodyRadius(s.score);
+
+    /* head vs other bodies */
+    for(const o of snakes){
+      if(o===s || !o.alive) continue;
+      if(s.shield>0 || o.shield>0) continue;
+      const oR = computeBodyRadius(o.score);
+      const broad = (o.pathArc + 300)**2;
+      if(dist2(s.x,s.y,o.x,o.y) > broad) continue;
+      const rr = (r + oR)*0.82;
+      const segs = o.path;
+      // head-to-head: smaller (or much-smaller) snake dies
+      const hd = Math.sqrt(dist2(s.x,s.y,o.x,o.y));
+      if(hd < r+oR){
+        if(s.score <= o.score*0.75){ killSnake(s, o); break; }
+        else if(o.score <= s.score*0.75){ killSnake(o, s); continue; }
+        else { killSnake(s, o); killSnake(o, s); if(!s.alive) break; continue; }
+      }
+      const from = Math.max(3, Math.floor((r*2.5)/ARC_PER_POINT));
+      let hit=false;
+      for(let i=from;i<segs.length;i+=2){
+        if(dist2(s.x,s.y,segs[i].x,segs[i].y) < rr*rr){ killSnake(s, o); hit=true; break; }
+      }
+      if(hit) break;
+    }
+    if(!s.alive) continue;
+
+    /* food: magnet pull + eat */
+    const magnet = r + FOOD_MAGNET_PULL_RADIUS;
+    const magnetSq = magnet*magnet;
+    const eatDist = r + FOOD_MAGNET_DEATH_RADIUS*0.9;
+    for(const f of foods){
+      const d2v = dist2(s.x,s.y,f.x,f.y);
+      if(d2v > magnetSq) continue;
+      const d = Math.sqrt(d2v)||1;
+      // pull speed 90->360 px/s by proximity
+      const t = 1 - d/magnet;
+      const pull = FOOD_MAGNET_MIN_SPEED + (FOOD_MAGNET_MAX_SPEED-FOOD_MAGNET_MIN_SPEED)*t;
+      f.vx += ((s.x-f.x)/d)*pull*t*3*dt;
+      f.vy += ((s.y-f.y)/d)*pull*t*3*dt;
+      if(d < eatDist + f.radius){
+        f.dead = true;
+        s.score += f.value;
+        if(s===mySnake){ hScore.textContent = Math.round(s.score); hLen.textContent = computeBodyLength(s.score); }
+      }
+    }
+  }
+  if(foods.length > 60){ foods = foods.filter(f=>!f.dead); }
+}
+
+/* ================== main loop ================== */
+let lastT = 0;
+function loop(t){
+  requestAnimationFrame(loop);
+  const dt = Math.min((t-lastT)/1000 || 0.016, 0.05); lastT = t;
+  if(playing || snakes.some(s=>s.alive)){
+    gameTime += dt;
+
+    for(let i=0;i<snakes.length;i++){
+      const s = snakes[i];
+      if(!s.alive){
+        if(s.isBot){
+          s.respawnT -= dt;
+          if(s.respawnT<=0){
+            const p = safeSpawnPoint();
+            const ns = makeSnake(s.name, (Math.random()*SKINS.length)|0, true, p.x, p.y, rand(15,150), BOT_TYPES[(Math.random()*BOT_TYPES.length)|0]);
+            initPath(ns);
+            snakes[i]=ns;
+          }
+        }
+        continue;
+      }
+      if(s.isBot) updateBot(s, dt);
+      stepSnake(s, dt);
+    }
+    collide(dt);
+
+    /* food drift */
+    for(const f of foods){ if(f.vx||f.vy){ f.x+=f.vx*dt; f.y+=f.vy*dt; f.vx*=0.86; f.vy*=0.86; if(Math.abs(f.vx)<2)f.vx=0; if(Math.abs(f.vy)<2)f.vy=0; } }
+
+    /* maintain density */
+    let live=0; for(const f of foods) if(!f.dead) live++;
+    if(live < FOOD_TARGET) for(let i=0;i<Math.min(6, FOOD_TARGET-live);i++){
+      const a=rand(0,TAU), rr=Math.sqrt(Math.random())*(WORLD_R-80);
+      spawnRandomFood(Math.cos(a)*rr, Math.sin(a)*rr);
+    }
+  }
+
+  /* camera — exact repo zoom formula, screen-normalized */
+  if(mySnake && mySnake.alive){
+    camX += (mySnake.x-camX)*0.12; camY += (mySnake.y-camY)*0.12;
+  } else if(mySnake){
+    camX += (mySnake.x-camX)*0.02; camY += (mySnake.y-camY)*0.02;
+  }
+  const focusScore = mySnake ? mySnake.score : 400;
+  const screenRef = Math.min(W,H)/800;
+  const target = playing && mySnake
+    ? clamp(computeZoom(focusScore)*screenRef*1.55, 0.16, 3.4)
+    : 0.42*screenRef;
+  camScale += (target-camScale)*0.03;
+
+  feedTimer-=dt;
+  if(feedTimer<=0 && feedEl.firstChild){ feedEl.lastChild.remove(); if(feedEl.firstChild) feedTimer=2.5; else feedTimer=0; }
+
+  render();
+  renderMinimap();
+  updateBoard();
+}
+
+/* ================== rendering ================== */
+/* hex floor pattern — 26px circumradius, #161c22 base, #0e1216 fill, #1f2830 bevel */
+let hexPattern = null;
+function makeHexPattern(){
+  const R = 26;
+  const h = Math.sqrt(3)*R;
+  const c = document.createElement('canvas');
+  c.width = Math.ceil(R*1.5*2); c.height = Math.ceil(h);
+  const g = c.getContext('2d');
+  g.fillStyle = '#161c22'; g.fillRect(0,0,c.width,c.height);
+  function hexPath(gx,gy){
+    g.beginPath();
+    for(let i=0;i<6;i++){
+      const a = i*Math.PI/3;
+      const x = gx + Math.cos(a)*R*0.92, y = gy + Math.sin(a)*R*0.92;
+      if(i===0) g.moveTo(x,y); else g.lineTo(x,y);
+    }
+    g.closePath();
+  }
+  for(let row=0; row<2; row++){
+    for(let col=0; col<4; col++){
+      const gx = col*R*1.5 + (row%2? R*0.75:0) + R*0.5;
+      const gy = row*h*0.5 + h*0.5;
+      hexPath(gx,gy);
+      g.fillStyle = '#0e1216'; g.fill();
+      g.strokeStyle = '#1f2830'; g.lineWidth = 1.4; g.stroke();
+    }
+  }
+  hexPattern = ctx.createPattern(c, 'repeat');
+}
+makeHexPattern();
+
+function render(){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle = '#161c22';
+  ctx.fillRect(0,0,W,H);
+
+  ctx.save();
+  ctx.translate(W/2,H/2); ctx.scale(camScale,camScale); ctx.translate(-camX,-camY);
+
+  /* hex floor (pattern within view) */
+  if(hexPattern){
+    ctx.fillStyle = hexPattern;
+    ctx.fillRect(camX-W/camScale/2-30, camY-H/camScale/2-30, W/camScale+60, H/camScale+60);
+  }
+
+  /* red boundary ring — death on touch */
+  ctx.beginPath(); ctx.arc(0,0,WORLD_R,0,TAU);
+  ctx.strokeStyle='rgba(255,60,60,0.8)'; ctx.lineWidth=10; ctx.shadowColor='rgba(255,40,40,0.9)'; ctx.shadowBlur=30; ctx.stroke();
+  ctx.shadowBlur=0;
+  ctx.beginPath(); ctx.arc(0,0,WORLD_R-24,0,TAU);
+  ctx.strokeStyle='rgba(255,110,110,0.28)'; ctx.lineWidth=3; ctx.stroke();
+
+  /* food orbs — pre-rendered 3-layer glow sprites + breathing pulse */
+  const vx0 = camX-W/camScale/2-40, vx1 = camX+W/camScale/2+40;
+  const vy0 = camY-H/camScale/2-40, vy1 = camY+H/camScale/2+40;
+  ctx.globalCompositeOperation = 'lighter';
+  for(const f of foods){
+    if(f.dead) continue;
+    if(f.x<vx0||f.x>vx1||f.y<vy0||f.y>vy1) continue;
+    const sp = orbSprite(f.size, f.hue);
+    const pulse = 0.72 + 0.28*Math.sin(gameTime*2.6 + f.phase);
+    ctx.globalAlpha = 0.75 + 0.25*pulse;
+    const sz = sp.pad*2*(0.92+0.08*pulse);
+    ctx.drawImage(sp.c, f.x-sp.pad*(0.92+0.08*pulse), f.y-sp.pad*(0.92+0.08*pulse), sz, sz);
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+
+  /* snakes */
+  const drawList = snakes.filter(s=>s.alive).sort((a,b)=> (a===mySnake?1:0)-(b===mySnake?1:0));
+  for(const s of drawList){
+    drawSnake(s);
+    if(s.shield>0){
+      ctx.beginPath(); ctx.arc(s.x,s.y,computeBodyRadius(s.score)*3.4,0,TAU);
+      ctx.strokeStyle='rgba(140,210,255,'+(0.5+0.3*Math.sin(gameTime*8))+')'; ctx.lineWidth=2; ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  /* vignette */
+  const vg = ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*0.44,W/2,H/2,Math.max(W,H)*0.75);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.4)');
+  ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+}
+
+function drawSnake(s){
+  const path=s.path, r=computeBodyRadius(s.score), me = s===mySnake;
+  const hue=s.skin.hue, hue2=s.skin.hue2;
+  if(path.length<2) return;
+
+  /* boost aura */
+  if(s.wasBoosting){
+    ctx.beginPath(); ctx.arc(s.x,s.y,r*3.2,0,TAU);
+    ctx.fillStyle=`hsla(${hue},95%,65%,0.16)`; ctx.fill();
+  }
+
+  /* body: tail -> head, subtle stripe banding */
+  const n=path.length;
+  for(let i=n-1;i>=0;i--){
+    const p=path[i];
+    if(p.x<vx0c||p.x>vx1c||p.y<vy0c||p.y>vy1c) continue;
+    const band = (Math.floor(i/6)%2)===0 ? 0 : 7;
+    ctx.beginPath(); ctx.arc(p.x,p.y,r,0,TAU);
+    ctx.fillStyle=`hsl(${hue+band},70%,${me?44:38}%)`; ctx.fill();
+  }
+  /* rim light */
+  ctx.strokeStyle=`hsla(${hue2},70%,70%,0.45)`; ctx.lineWidth=Math.max(1,r*0.16);
+  ctx.beginPath();
+  ctx.moveTo(path[0].x, path[0].y - r*0.55);
+  for(let i=1;i<n;i+=2) ctx.lineTo(path[i].x, path[i].y - r*0.55);
+  ctx.stroke();
+
+  /* head + eyes */
+  ctx.beginPath(); ctx.arc(s.x,s.y,r*1.04,0,TAU);
+  ctx.fillStyle=`hsl(${hue},72%,${me?50:44}%)`; ctx.fill();
+  const ea = s.angle;
+  for(const side of [-1,1]){
+    const ex = s.x + Math.cos(ea)*r*0.55 + Math.cos(ea+Math.PI/2)*side*r*0.55;
+    const ey = s.y + Math.sin(ea)*r*0.55 + Math.sin(ea+Math.PI/2)*side*r*0.55;
+    const er = r*0.36;
+    ctx.beginPath(); ctx.arc(ex,ey,er,0,TAU); ctx.fillStyle='#f4faff'; ctx.fill();
+    ctx.beginPath(); ctx.arc(ex+Math.cos(ea)*er*0.4, ey+Math.sin(ea)*er*0.4, er*0.52,0,TAU); ctx.fillStyle='#101820'; ctx.fill();
+  }
+
+  /* name tag */
+  ctx.font = `${Math.max(11, r*1.15)}px 'Segoe UI',sans-serif`;
+  ctx.textAlign='center';
+  ctx.fillStyle = me ? 'rgba(255,215,106,0.95)' : 'rgba(190,215,255,0.72)';
+  ctx.fillText(s.name, s.x, s.y - r*2.6);
+}
+/* view culling bounds shared with drawSnake */
+let vx0c=0, vx1c=0, vy0c=0, vy1c=0;
+
+function renderMinimap(){
+  const S=140, c=S/2, k=(S/2-6)/WORLD_R;
+  mmCtx.clearRect(0,0,S,S);
+  mmCtx.beginPath(); mmCtx.arc(c,c,S/2-4,0,TAU); mmCtx.strokeStyle='rgba(140,160,180,0.4)'; mmCtx.stroke();
+  for(const s of snakes){
+    if(!s.alive) continue;
+    const x=c+s.x*k, y=c+s.y*k;
+    mmCtx.beginPath(); mmCtx.arc(x,y,s===mySnake?3.4:2,0,TAU);
+    mmCtx.fillStyle = s===mySnake ? '#ffd76a' : `hsl(${s.skin.hue},75%,58%)`;
+    mmCtx.fill();
+  }
+}
+
+const boardRows = document.getElementById('boardRows');
+function updateBoard(){
+  const alive = snakes.filter(s=>s.alive).sort((a,b)=>b.score-a.score).slice(0,8);
+  let html='';
+  alive.forEach((s,i)=>{ html += `<div class="row ${s===mySnake?'me':''}"><span>${i+1}. ${s.name}</span><span>${Math.round(s.score)}</span></div>`; });
+  if(boardRows.innerHTML!==html) boardRows.innerHTML=html;
+}
+
+/* ================== input ================== */
+let mouseX=0, mouseY=0, keys={};
+window.addEventListener('mousemove', e=>{ mouseX=e.clientX; mouseY=e.clientY; });
+window.addEventListener('mousedown', e=>{ if(e.button===0) keys.mouse=true; });
+window.addEventListener('mouseup',   e=>{ if(e.button===0) keys.mouse=false; });
+window.addEventListener('keydown', e=>{ if(e.code==='Space'){ keys.space=true; e.preventDefault(); } });
+window.addEventListener('keyup',   e=>{ if(e.code==='Space') keys.space=false; });
+
+let steerPid = null, touchBoost=false;
+canvas.addEventListener('touchstart', e=>{
+  if(steerPid===null){ steerPid=e.changedTouches[0].identifier; }
+  else touchBoost=true;
+}, {passive:true});
+canvas.addEventListener('touchmove', e=>{
+  for(const t of e.changedTouches) if(t.identifier===steerPid){ mouseX=t.clientX; mouseY=t.clientY; }
+}, {passive:true});
+canvas.addEventListener('touchend', e=>{
+  for(const t of e.changedTouches) if(t.identifier===steerPid){ steerPid=null; }
+  else touchBoost=false;
+}, {passive:true});
+const boostBtn = document.getElementById('boostBtn');
+boostBtn.addEventListener('touchstart', e=>{ touchBoost=true; e.preventDefault(); }, {passive:false});
+boostBtn.addEventListener('touchend',   e=>{ touchBoost=false; e.preventDefault(); }, {passive:false});
+
+/* ================== flow ================== */
+const hScore=document.getElementById('hScore'), hLen=document.getElementById('hLen');
+const startOverlay=document.getElementById('startOverlay'), deathOverlay=document.getElementById('deathOverlay');
+const nameInput=document.getElementById('nameInput');
+const skinRow=document.getElementById('skinRow');
+SKINS.forEach((sk,i)=>{
+  const d=document.createElement('div');
+  d.className='skin'+(i===selectedSkin?' sel':'');
+  d.style.background=`radial-gradient(circle at 35% 30%, hsl(${sk.hue2},80%,65%), hsl(${sk.hue},75%,42%))`;
+  d.onclick=()=>{ selectedSkin=i; [...skinRow.children].forEach(c=>c.classList.remove('sel')); d.classList.add('sel'); };
+  skinRow.appendChild(d);
+});
+
+function startGame(){
+  snakes=[]; foods=[]; gameTime=0;
+  for(let i=0;i<FOOD_TARGET;i++){
+    const a=rand(0,TAU), rr=Math.sqrt(Math.random())*(WORLD_R-80);
+    spawnRandomFood(Math.cos(a)*rr, Math.sin(a)*rr);
+  }
+  const name=(nameInput.value||'PLAYER').toUpperCase().slice(0,14);
+  const p=safeSpawnPoint();
+  mySnake=makeSnake(name, selectedSkin, false, p.x, p.y, 0);
+  initPath(mySnake);
+  snakes.push(mySnake);
+  for(let i=0;i<BOT_COUNT;i++){
+    const bp=safeSpawnPoint();
+    const bot=makeSnake(BOTS[i%BOTS.length], (Math.random()*SKINS.length)|0, true, bp.x, bp.y, rand(15,150), BOT_TYPES[(Math.random()*BOT_TYPES.length)|0]);
+    initPath(bot);
+    snakes.push(bot);
+  }
+  camX=mySnake.x; camY=mySnake.y; camScale=clamp(computeZoom(0)*Math.min(W,H)/800*1.55,0.16,3.4);
+  playing=true;
+  startOverlay.style.display='none'; deathOverlay.style.display='none';
+  boostBtn.style.display = ('ontouchstart' in window) ? 'block' : 'none';
+  hScore.textContent='0'; hLen.textContent=mySnake.path.length;
+}
+
+function showDeath(killer){
+  const survived = gameTime - (mySnake.spawnT || 0);
+  document.getElementById('deathStats').innerHTML =
+    `Final score: <span>${Math.round(mySnake.score)}</span><br>` +
+    `Kills: <span>${mySnake.kills}</span><br>` +
+    (killer? `Eliminated by: <span>${killer.name}</span>` : `You touched the arena wall`);
+  deathOverlay.style.display='flex';
+}
+
+document.getElementById('playBtn').onclick = startGame;
+document.getElementById('againBtn').onclick = startGame;
+nameInput.addEventListener('keydown', e=>{ if(e.key==='Enter') startGame(); });
+
+/* steer + boost each frame (client target-angle -> clamped server turn) */
+setInterval(()=>{
+  // update view culling bounds used by drawSnake
+  vx0c = camX-W/camScale/2-60; vx1c = camX+W/camScale/2+60;
+  vy0c = camY-H/camScale/2-60; vy1c = camY+H/camScale/2+60;
+  if(!mySnake || !mySnake.alive || !playing) return;
+  const wx = camX + (mouseX - W/2)/camScale;
+  const wy = camY + (mouseY - H/2)/camScale;
+  mySnake.targetAngle = Math.atan2(wy-mySnake.y, wx-mySnake.x);
+  mySnake.boosting = (keys.mouse || keys.space || touchBoost);
+}, 16);
+
+/* attract mode behind menu */
+function attract(){
+  snakes=[]; foods=[]; gameTime=0;
+  for(let i=0;i<800;i++){
+    const a=rand(0,TAU), rr=Math.sqrt(Math.random())*(WORLD_R-80);
+    spawnRandomFood(Math.cos(a)*rr, Math.sin(a)*rr);
+  }
+  for(let i=0;i<BOT_COUNT;i++){
+    const bp=safeSpawnPoint();
+    const bot=makeSnake(BOTS[i%BOTS.length], (Math.random()*SKINS.length)|0, true, bp.x, bp.y, rand(15,150), BOT_TYPES[(Math.random()*BOT_TYPES.length)|0]);
+    initPath(bot);
+    snakes.push(bot);
+  }
+  mySnake=null;
+  camX=0; camY=0; camScale=0.5;
+}
+attract();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
