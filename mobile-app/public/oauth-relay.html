@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NaagMoney — Finishing sign-in</title>
+<!--
+  oauth-relay.html — LIGHTWEIGHT OAuth consent-popup return target.
+
+  WHY THIS EXISTS (2026-11-30): the popup's return target used to be the full
+  app (index.html), so EVERY Google/Facebook login made the popup download
+  the whole bundle (3.1MB JS + 7.8MB CanvasKit + fonts) just to postMessage
+  one short code to the opener — long white screens on slower networks, and
+  the popup hogged same-origin connections while the opener tried to POST
+  the exchange. This page is ~4KB: it relays the code (or the error) to the
+  opener and closes itself in well under a second.
+
+  MODES
+  1. POPUP (window.opener alive): postMessage the code/error to the opener,
+     then window.close(). The opener redeems the code (same logic as before).
+  2. SEVERED OPENER (Google COOP isolation can null window.opener): redeem
+     the code HERE via POST /api/auth/native-exchange — the session cookie
+     lands in this window's jar, which is the SAME origin/jar as the opener,
+     then signal the opener ('nm-oauth-session-landed') and close. The
+     opener's popup watchdog refresh picks the session up either way.
+  3. SAME-TAB fallback (popup blocked, startOAuth navigated this tab): same
+     self-consume as mode 2, then redirect back to index.html so the app
+     boots straight into the lobby (intro is skipped via the landed flag).
+
+  A hard watchdog guarantees this page NEVER spins forever: it always ends
+  closed, redirected, or with a visible "close this window" note.
+-->
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #0C0C0E; color: #B8B2A7; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .box { text-align: center; padding: 24px; max-width: 340px; }
+  .logo { font-size: 22px; font-weight: 800; color: #EDE7DD; letter-spacing: .5px; }
+  .logo span { color: #4ADE80; }
+  .spinner {
+    width: 34px; height: 34px; margin: 22px auto 14px;
+    border: 3px solid rgba(74,222,128,.25); border-top-color: #4ADE80;
+    border-radius: 50%; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .msg { font-size: 14px; line-height: 1.5; }
+  .err { color: #F87171; font-weight: 600; }
+  .ok { color: #4ADE80; }
+  .close-note { display: none; margin-top: 16px; font-size: 13px; color: #8F8A82; }
+  button.manual {
+    margin-top: 14px; padding: 10px 22px; font-size: 14px; font-weight: 700;
+    color: #0C0C0E; background: #4ADE80; border: 0; border-radius: 10px; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">Naag<span>Money</span></div>
+  <div class="spinner" id="spin"></div>
+  <div class="msg" id="msg">Finishing sign-in…</div>
+  <div class="close-note" id="note">You can close this window now.</div>
+  <button class="manual" id="back" style="display:none">Back to the app</button>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var msgEl = document.getElementById('msg');
+  var noteEl = document.getElementById('note');
+  var backEl = document.getElementById('back');
+  var spinEl = document.getElementById('spin');
+
+  // Parse FIRST (the fragment is the payload), THEN strip it from the
+  // address bar — the code must never linger there (reload / copy-paste).
+  // (Stripping before parsing left kind=null and the page dead — caught
+  // live in round-3 testing, 2026-11-30.)
+  var m = (window.location.hash || '').match(/oauth-(code|error)=([A-Za-z0-9_-]+)/);
+  var kind = m ? m[1] : null;           // 'code' | 'error' | null
+  var value = m ? m[2] : '';
+  try {
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  } catch (e) { /* private mode — harmless */ }
+
+  var APP_PATH = (window.location.pathname.replace(/[^/]*$/, '')) + 'index.html';
+
+  function setMsg(text, isError, isOk) {
+    msgEl.textContent = text;
+    msgEl.className = 'msg' + (isError ? ' err' : (isOk ? ' ok' : ''));
+    if (isError || isOk) spinEl.style.display = 'none';
+  }
+
+  function closeSelf() {
+    try { window.open('', '_self'); window.close(); } catch (e) { /* ignored */ }
+    try { window.close(); } catch (e) { /* ignored */ }
+  }
+
+  function showManualBack() {
+    // window.close() can be blocked for non-script-opened windows (the
+    // same-tab fallback). Never strand the user on a dead spinner.
+    noteEl.style.display = 'block';
+    backEl.style.display = 'inline-block';
+    backEl.onclick = function () {
+      window.location.replace(APP_PATH);
+    };
+  }
+
+  function finishLanded() {
+    // ONE FLOW FOR BOTH WINDOWS (2026-11-30): a severed consent POPUP and
+    // the popup-blocked SAME-TAB fallback are indistinguishable here (both
+    // arrive with a dead/absent opener), so do everything idempotently:
+    //   • mark the session as landed (the app skips its intro on boot),
+    //   • signal a live opener if there is one,
+    //   • try window.close() (works for script-opened popups),
+    //   • and if we are still alive after ~900ms (close blocked — we are
+    //     the main tab), bounce to the app, which boots straight into the
+    //     lobby with the now-live session.
+    setMsg('Signed in — returning to the arena…', false, true);
+    try { window.sessionStorage.setItem('nm_oauth_landed', '1'); } catch (e) {}
+    try { window.sessionStorage.removeItem('nm_oauth_flow'); } catch (e) {}
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: 'nm-oauth-session-landed' }, window.location.origin);
+      }
+    } catch (e) { /* opener gone — its watchdog handles it */ }
+    closeSelf();
+    setTimeout(function () {
+      window.location.replace(APP_PATH);
+    }, 900);
+  }
+
+  function relayToOpener() {
+    var payload = kind === 'code'
+      ? { type: 'nm-oauth-relay', code: value }
+      : kind === 'error'
+        ? { type: 'nm-oauth-relay-error', error: value }
+        : null;
+    try {
+      if (payload && window.opener && !window.opener.closed) {
+        window.opener.postMessage(payload, window.location.origin);
+        return true;
+      }
+    } catch (e) { /* opener severed */ }
+    return false;
+  }
+
+  // Redeem the code from THIS window (severed opener / same-tab fallback).
+  function selfConsume(code, attempt) {
+    if (attempt === undefined) attempt = 0;
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, 15000);
+    fetch('/api/auth/native-exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ code: code }),
+      signal: ctrl.signal
+    }).then(function (res) {
+      clearTimeout(timer);
+      if (res.ok) { finishLanded(); return; }
+      // 4xx = expired/used code (single-use). Retry only real server hiccups.
+      if (attempt === 0 && res.status >= 500) { selfConsume(code, 1); return; }
+      setMsg('Sign-in could not be completed — the code expired. Please try again.', true);
+      setTimeout(function () { window.location.replace(APP_PATH); }, 2500);
+    }).catch(function () {
+      clearTimeout(timer);
+      if (attempt === 0) { selfConsume(code, 1); return; }
+      setMsg('Network hiccup — please try signing in again.', true);
+      setTimeout(function () { window.location.replace(APP_PATH); }, 2500);
+    });
+  }
+
+  // Hard watchdog — this page must never spin forever.
+  setTimeout(function () {
+    if (!/err|ok/.test(document.getElementById('msg').className)) {
+      setMsg('Still working… if this window stays open, please try signing in again.', false, true);
+      showManualBack();
+    }
+  }, 9000);
+
+  if (kind === 'code' && relayToOpener()) {
+    // POPUP fast path — the opener owns the single-use code now.
+    setMsg('Signed in — returning to the arena…', false, true);
+    setTimeout(closeSelf, 350);
+    setTimeout(showManualBack, 1800);
+  } else if (kind === 'error') {
+    if (relayToOpener()) {
+      setTimeout(closeSelf, 350);
+      setTimeout(showManualBack, 1800);
+    } else {
+      setMsg('Google sign-in session expired. Please try again.', true);
+      setTimeout(function () { window.location.replace(APP_PATH); }, 2500);
+    }
+  } else if (kind === 'code') {
+    // No live opener (COOP severed or same-tab fallback) — consume here.
+    selfConsume(value);
+  } else {
+    setMsg('Nothing to finish here. You can close this window.', true);
+    setTimeout(showManualBack, 400);
+  }
+})();
+</script>
+</body>
+</html>

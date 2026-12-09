@@ -1,0 +1,14 @@
+// NaagMoney — iOS Release build configuration (audit LAUNCH-04 fix).
+//
+// This xcconfig MUST be used for the Release configuration of the App target.
+// It ensures CAPACITOR_DEBUG is disabled in shipped builds. The Debug
+// configuration continues to use ios/debug.xcconfig (CAPACITOR_DEBUG=true).
+//
+// To wire this in Xcode:
+//   1. Open ios/App/App.xcodeproj
+//   2. Select the "App" target → Build Settings → Configuration Set
+//   3. For the "Release" configuration, set "Configuration File" to this file
+//      (ios/release.xcconfig). The "Debug" configuration keeps debug.xcconfig.
+//   4. In Signing & Capabilities, select your Apple Developer Team and
+//      provisioning profile (documented in RELEASE-CHECKLIST.md Phase C2).
+CAPACITOR_DEBUG = false

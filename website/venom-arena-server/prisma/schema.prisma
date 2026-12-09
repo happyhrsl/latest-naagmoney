@@ -1,0 +1,810 @@
+// Venom Arena — server-authoritative multiplayer snake game
+// PostgreSQL backing store (switched from SQLite 2026-09-14 for concurrent
+// write support — SQLite single-writer deadlocked under real player load).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Player {
+  id              String   @id @default(cuid())
+  email           String?  @unique // null for guest accounts
+  emailVerified   Boolean  @default(false)
+  passwordHash    String?  // null for guests
+  securityPin     String?  // optional 6-digit PIN for password recovery
+  userTag         String   @unique // e.g. VENOM-8291
+  name            String
+  country         String   @default("US")
+  region          String   @default("EU")  // auto-computed from country on signup
+  avatar          String?
+
+  // OAuth — for social login (Google, Facebook, Apple)
+  oauthProvider   String?  // "google" | "facebook" | "apple" | null
+  oauthProviderId String?  // unique ID from the OAuth provider
+
+  // Economy
+  bankedChips     Int      @default(150)
+  totalEarned     Int      @default(150)
+  totalLost       Int      @default(0)
+
+  // Progression
+  level           Int      @default(1)
+  xp              Int      @default(0)
+  lifetimeKills   Int      @default(0)
+  lifetimeDeaths  Int      @default(0)
+  lifetimeExtracts Int     @default(0)
+  bestStreak      Int      @default(0)
+  biggestExtract  Int      @default(0)
+
+  // Daily rewards
+  dailyStreak     Int      @default(0)
+  lastDailyClaim  String?  // ISO date (YYYY-MM-DD)
+  lastHourlyClaim DateTime? // last hourly claim timestamp
+  streakFreezes   Int      @default(0) // purchasable streak protection
+  referralCode    String?  @unique // e.g. "VIPER-A7X2"
+
+  // Season Pass — Genesis Season
+  hasElitePass     Boolean  @default(false)
+  passClaimedFree  String   @default("[]")   // JSON array of claimed tier numbers
+  passClaimedElite String   @default("[]")   // JSON array of claimed elite tier numbers
+  passXp           Int      @default(0)      // total pass XP (independent of player XP)
+  passXpToday      Int      @default(0)      // pass XP earned today (for daily cap)
+  passXpDate       String?                  // ISO date of last passXpToday reset (YYYY-MM-DD)
+
+  // Monetization — Time Pass (ad-free), pre-join ad gate, Virtual Tickets
+  adFreeUntil      DateTime? // Time Pass expiry: NO ads anywhere while active
+  adUnlockUntil    DateTime? // pre-join ad window: online arena joins need no new ad until this time
+  tickets          Int      @default(0) // Virtual Tickets — free entry to Jade Corridor (tier-8)
+
+  // Cosmetics — JSON-encoded arrays/objects (default set in code on register)
+  unlockedSkins   String   @default("[]")
+  currentSkin     String   @default("skin-viper-green")
+  currentTrail    String   @default("trail-none")
+  currentDeath    String   @default("death-default")
+  currentFlag     String?
+  currentBanner   String?
+  currentBackground String @default("bg-classic-dark") // arena background theme id
+  customSkins     String   @default("[]") // JSON array of named custom skin configs (max 5)
+
+  // Mobile control scheme — cloud-synced account preference (mirrors the
+  // device-local controlScheme in src/lib/settings.ts). Nullable so existing
+  // rows + the test player don't break; code falls back to 'classic' on null.
+  controlScheme   String?  // 'classic' | 'joystick' | 'arrow'
+
+  // Admin / moderation
+  role            String   @default("player") // player | admin
+  banned          Boolean  @default(false)
+  tokenVersion    Int      @default(0) // incremented on password change to invalidate sessions
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  lastSeenAt      DateTime @default(now())
+  lastTakeoverAt  DateTime? // set when another device takes over the session (friendly "logged in elsewhere" message)
+
+  clanTag         String?
+  clan            Clan?    @relation(fields: [clanTag], references: [tag], onDelete: SetNull)
+  clanRank        String?  // Leader | Co-Leader | Viper
+  clanDeposited   Int      @default(0)  // tracks how much this player has deposited into their current clan
+  clanInvites     ClanInvite[] @relation("clanInvitee")
+  clanJoinRequests ClanJoinRequest[] @relation("clanJoinRequester")
+
+  // Identity change cooldowns (leaderboard integrity — prevents name/country abuse)
+  nameChangedAt     DateTime?
+  countryChangedAt  DateTime?
+
+  // Social links (creator channels)
+  instagram       String?
+  youtube         String?
+  twitch          String?
+  instagramVerified  Boolean  @default(false)
+  youtubeVerified    Boolean  @default(false)
+  twitchVerified     Boolean  @default(false)
+
+  // Crafting & Inventory
+  skinPieces           SkinPiece[]
+  craftingTransactions CraftingTransaction[]
+
+  // Relations
+  dailyClaims     DailyClaim[]
+  hourlyClaims    HourlyClaim[]
+  matchHistory    MatchHistory[]
+  streakMilestones StreakMilestoneClaim[]
+  promoRewards    PromoReward[]
+  adSessions      AdRewardSession[]
+  passOrders      PassOrder[]
+  ticketLedger    TicketLedger[]
+  referralsSent   Referral[]    @relation("referralSender")
+  referralsReceived Referral[]  @relation("referralReceiver")
+  purchases       Purchase[]
+  sentGifts       Gift[]     @relation("giftFrom")
+  receivedGifts   Gift[]     @relation("giftTo")
+  friendsFrom     Friendship[] @relation("friendshipInitiator")
+  friendsTo       Friendship[] @relation("friendshipRecipient")
+  challenges      Challenge[]
+  milestones      PlayerMilestone[]
+  championshipRegs ChampionshipRegistration[]
+  hofEntries     HallOfFameEntry[]
+  clips           Clip[]
+  clipUpvotes     ClipUpvote[]
+  following       Follow[]    @relation("following")
+  followers       Follow[]    @relation("follower")
+  rivals          Rival[]     @relation("rivalOwner")
+  matchSessions   MatchSession[]
+  transactionLedgers TransactionLedger[]
+
+  @@index([bankedChips(sort: Desc)])
+  @@index([level(sort: Desc)])
+  @@index([role])
+}
+
+model Clan {
+  tag             String   @id // e.g. "APEX" (3-5 chars)
+  name            String
+  emblem          String   @default("🐍")
+  description     String   @default("")
+  level           Int      @default(1)
+  xp              Int      @default(0)
+  totalDeposited  Int      @default(0)
+  bankedChips     Int      @default(0)
+  maxMembers      Int      @default(30)
+  // SEC-04: war shield expiry. Set in two ways:
+  //   1. Shop purchase of "war_shield" item → now + 7 days (opt-in, proactive).
+  //   2. Auto-granted to the LOSER of a finalized war → now + 24h (anti
+  //      back-to-back war griefing — a victim who just lost a war cannot
+  //      be re-declared on for a day, giving them time to recover).
+  // A declarer may not declare war on a target whose warShieldUntil is in
+  // the future. Stored as nullable; null/never-set means no shield.
+  warShieldUntil  DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  members         Player[]
+  messages        ClanMessage[]
+  activities      ClanActivity[]
+  challenges      ClanChallenge[]
+  invites         ClanInvite[]
+  joinRequests    ClanJoinRequest[]
+  purchases       ClanPurchase[]
+  warsDeclared    ClanWar[] @relation("warDeclaringClan")
+  warsReceived    ClanWar[] @relation("warTargetClan")
+}
+
+model ClanActivity {
+  id        String   @id @default(cuid())
+  clanTag   String
+  clan      Clan     @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  type      String   // "join" | "leave" | "deposit" | "create" | "promote" | "demote" | "challenge_claim" | "level_up"
+  actorTag  String
+  actorName String
+  detail    String?  // e.g. "deposited 500c" or "promoted USER to Co-Leader"
+  createdAt DateTime @default(now())
+
+  @@index([clanTag, createdAt(sort: Desc)])
+}
+
+model ClanChallenge {
+  id          String   @id @default(cuid())
+  clanTag     String
+  clan        Clan     @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  type        String   // "treasury_target" | "recruitment_drive" | "chat_activity" | "deposit_streak"
+  title       String
+  description String
+  target      Int
+  progress    Int      @default(0)
+  reward      Int      // chips reward to treasury on claim
+  claimed     Boolean  @default(false)
+  claimedBy   String?
+  weekStart   String   // ISO date of challenge week start (YYYY-MM-DD)
+  createdAt   DateTime @default(now())
+
+  @@unique([clanTag, type, weekStart])
+  @@index([clanTag, weekStart])
+}
+
+model ClanMessage {
+  id        String   @id @default(cuid())
+  clanTag   String
+  clan      Clan     @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  senderTag String
+  senderName String
+  rank      String   @default("Viper")
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([clanTag, createdAt])
+}
+
+model ClanInvite {
+  id            String    @id @default(cuid())
+  clanTag       String
+  clan          Clan      @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  inviteeId     String
+  invitee       Player    @relation("clanInvitee", fields: [inviteeId], references: [id], onDelete: Cascade)
+  invitedByTag  String
+  invitedByName String
+  status        String    @default("pending") // "pending" | "accepted" | "declined"
+  createdAt     DateTime  @default(now())
+  respondedAt   DateTime?
+
+  @@index([inviteeId, status])
+  @@index([clanTag, status])
+}
+
+model ClanJoinRequest {
+  id          String    @id @default(cuid())
+  clanTag     String
+  clan        Clan      @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  playerId    String
+  player      Player    @relation("clanJoinRequester", fields: [playerId], references: [id], onDelete: Cascade)
+  status      String    @default("pending") // "pending" | "accepted" | "declined"
+  respondedBy String?   // Leader/Co-Leader userTag who handled it
+  createdAt   DateTime  @default(now())
+  respondedAt DateTime?
+
+  @@index([playerId, status])
+  @@index([clanTag, status])
+}
+
+model DailyClaim {
+  id        String   @id @default(cuid())
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId  String
+  day       String   // YYYY-MM-DD
+  reward    Int
+  streak    Int
+  createdAt DateTime @default(now())
+
+  @@unique([playerId, day])
+}
+
+model HourlyClaim {
+  id        String   @id @default(cuid())
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId  String
+  reward    Int
+  createdAt DateTime @default(now())
+
+  @@index([playerId, createdAt])
+}
+
+model StreakMilestoneClaim {
+  id        String   @id @default(cuid())
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId  String
+  milestone Int      // 30, 60, 90
+  reward    Int
+  createdAt DateTime @default(now())
+
+  @@unique([playerId, milestone])
+}
+
+model PromoReward {
+  id        String   @id @default(cuid())
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId  String
+  code      String
+  reward    Int
+  createdAt DateTime @default(now())
+
+  @@index([playerId])
+  @@unique([playerId, code])
+}
+
+// One short-lived server-issued session per rewarded-ad attempt.
+// The nonce travels to Google via the ad's SSV custom_data (<=64 bytes) and
+// comes back inside the cryptographically signed SSV callback — the ONLY path
+// that credits ad chips (the legacy client-claimed faucet was deleted).
+model AdRewardSession {
+  id         String   @id @default(cuid())
+  player     Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId   String
+  nonce      String   @unique
+  purpose    String   @default("chips") // chips | join (join = pre-join gate unlock)
+  platform   String   @default("unknown") // android | ios | web | unknown (ad surface, set at nonce issuance)
+  consumed   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  consumedAt DateTime?
+
+  @@index([playerId, createdAt])
+  @@index([createdAt])
+}
+
+// One-time purchase of an ad-free Time Pass (USD via Play/App Store billing).
+// Immutable purchase audit: stacking math and ticket grants are reconstructable.
+model PassOrder {
+  id               String   @id @default(cuid())
+  player           Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId         String
+  sku              String   // pass-5d | pass-15d | pass-30d | pass-3m | pass-6m | pass-1y
+  durationDays     Int
+  priceUsdMicros   Int      // USD * 1_000_000 (e.g. 1_190_000 = $1.19)
+  store            String   // play | appstore | admin
+  storeOrderId     String?  @unique // store order/purchase token — idempotency key (null for admin grants)
+  ticketsGranted   Int
+  adFreeUntilAfter DateTime // player's adFreeUntil after this purchase (stacking audit)
+  verifierNote     String?  // store verification metadata (environment, orderId)
+  createdAt        DateTime @default(now())
+
+  @@index([playerId, createdAt])
+}
+
+// Ledger for Virtual Tickets (free Jade Corridor entries). Every delta is
+// recorded so any balance can be reconstructed for support/abuse audits.
+model TicketLedger {
+  id        String   @id @default(cuid())
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId  String
+  delta     Int      // + grant / - spend
+  reason    String   // pass_grant | jade_corridor_join | admin_grant | admin_revoke
+  refId     String?  // PassOrder.id or MatchHistory.id
+  createdAt DateTime @default(now())
+
+  @@index([playerId, createdAt])
+}
+
+model Referral {
+  id            String   @id @default(cuid())
+  referrer      Player   @relation("referralSender", fields: [referrerId], references: [id], onDelete: Cascade)
+  referrerId    String
+  referred      Player   @relation("referralReceiver", fields: [referredId], references: [id], onDelete: Cascade)
+  referredId    String
+  status        String   @default("pending") // pending | active | claimed
+  matchesPlayed Int      @default(0)
+  reward        Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  @@unique([referredId])
+  @@index([referrerId])
+}
+
+model Purchase {
+  id         String   @id @default(cuid())
+  player     Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId   String
+  itemId     String   // skin id or chip pack id
+  itemType   String   // "skin" | "chip_pack"
+  amountChips Int     // chips spent (skins) or gained (chip packs)
+  createdAt  DateTime @default(now())
+
+  @@index([playerId, createdAt])
+}
+
+model Gift {
+  id         String   @id @default(cuid())
+  from       Player   @relation("giftFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  fromId     String
+  to         Player   @relation("giftTo", fields: [toId], references: [id], onDelete: Cascade)
+  toId       String
+  amount     Int
+  createdAt  DateTime @default(now())
+
+  @@index([fromId, createdAt])
+  @@index([toId, createdAt])
+}
+
+
+model Friendship {
+  id           String   @id @default(cuid())
+  initiator    Player   @relation("friendshipInitiator", fields: [initiatorId], references: [id], onDelete: Cascade)
+  initiatorId  String
+  recipient    Player   @relation("friendshipRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  recipientId  String
+  status       String   @default("pending") // pending | accepted | blocked
+  createdAt    DateTime @default(now())
+
+  @@unique([initiatorId, recipientId])
+  @@index([recipientId, status])
+}
+
+model Challenge {
+  id          String   @id @default(cuid())
+  playerId    String
+  player      Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  type        String   // "daily" | "weekly"
+  category    String   // "kill" | "extract" | "star_collect" | "score" | "arena_entry"
+  title       String
+  description String
+  target      Int      // target value to complete
+  current     Int      @default(0) // progress so far
+  reward      Int      // chips reward
+  completed   Boolean  @default(false)
+  claimed     Boolean  @default(false)
+  periodStart String   // ISO date when this challenge period started (YYYY-MM-DD)
+  createdAt   DateTime @default(now())
+
+  @@index([playerId, type])
+  @@index([playerId, periodStart])
+}
+
+model ChallengeProgress {
+  id          String   @id @default(cuid())
+  playerId    String
+  category    String   // "kill" | "extract" | "star_collect" | "score" | "arena_entry"
+  periodType  String   // "daily" | "weekly"
+  periodStart String   // ISO date
+  increment   Int      @default(1) // how much to add per event
+  createdAt   DateTime @default(now())
+
+  @@unique([playerId, category, periodType, periodStart])
+}
+
+// Player milestone tracking — records when a player first reaches each chip tier
+model PlayerMilestone {
+  id              String   @id @default(cuid())
+  playerId        String
+  player          Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  tierId          String   // bronze | silver | gold | platinum | diamond | omega
+  chipsAtMilestone Int     // banked chips when milestone was recorded
+  createdAt       DateTime @default(now())
+
+  @@unique([playerId, tierId])
+  @@index([playerId])
+  @@index([tierId, createdAt])
+}
+
+model GameConfig {
+  id        String   @id @default(cuid())
+  key       String   @unique // e.g. "snake.collisionRadius"
+  value     String   // JSON-encoded value (number, string, boolean, or object)
+  label     String   // human-readable name for admin panel
+  category  String   // "snake_physics" | "food_system" | "map_settings" | "boost_system" | "collision" | "economy" | "bot_settings" | "extraction" | "spawning"
+  order     Int      @default(0) // display order within category
+  type      String   @default("number") // "number" | "boolean" | "string" | "json"
+  updatedAt DateTime @updatedAt
+}
+
+// Championship — annual tournament tracking per player
+model ChampionshipRegistration {
+  id            String    @id @default(cuid())
+  playerId      String
+  player        Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  year          Int                              // e.g. 2026
+  gamesPlayed   Int       @default(0)
+  isActive      Boolean   @default(true)
+  registeredAt  DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([playerId, year])
+  @@index([year, isActive])
+  @@index([playerId, year])
+}
+
+// Championship archive — historical championship data for past years
+model ChampionshipArchive {
+  id                String    @id @default(cuid())
+  year              Int       @unique                 // e.g. 2025
+  title             String                            // "2025 Annual Venom World Championship"
+  status            String    @default("completed")   // completed | active
+  winnerTag         String?                           // userTag of the global winner
+  winnerName        String?
+  winnerCountry     String?
+  winnerClanTag     String?
+  winnerChips       Int?
+  totalParticipants Int       @default(0)
+  topClanTag        String?                           // clan with most top-100 members
+  topClanName       String?
+  payoutsProcessed  Boolean   @default(false)
+  createdAt         DateTime  @default(now())
+  finalizedAt       DateTime?
+
+  @@index([year])
+}
+
+// Match History — records every game result for the player profile
+model MatchHistory {
+  id              String   @id @default(cuid())
+  player          Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId        String
+  arenaId         String   // tier-1, tier-2, etc.
+  arenaName       String   // e.g. "Slum Alley"
+  isOnline        Boolean  @default(false)
+  status          String   // "EXTRACTED" | "COLLIDED"
+  chipsEarned     Int      @default(0)
+  chipsLost       Int      @default(0)
+  kills           Int      @default(0)
+  snakeLength     Int      @default(0)
+  durationSec     Int      @default(0)
+  // FIX KILL-1: who killed this player (null for extractions / boundary /
+  // legacy rows). killerIsBot=false rows power the "killed by <real player>"
+  // list in the Friends tab so players can add rivals/friends post-match.
+  killerName      String?
+  killerTag       String?
+  killerIsBot     Boolean?
+  createdAt       DateTime @default(now())
+
+  @@index([playerId, createdAt(sort: Desc)])
+}
+
+// Hall of Fame — permanent record of milestone achievements & championship inductees
+model HallOfFameEntry {
+  id               String   @id @default(cuid())
+  playerId         String
+  player           Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  inductionType    String   // "milestone" | "championship"
+  milestoneTierId  String?  // "t-1lakh", "t-5lakh", "t-10lakh", "t-25lakh", "t-50lakh", "t-1crore"
+  championshipYear Int?
+  championshipRank Int?
+  hofBadge         String?  // "crown" | "silver" | "bronze" | "contender" (championship) or milestone badge name
+  title            String?  // e.g. "2026 WORLD VENOM CHAMPION" or "🥉 Bronze Elite"
+  chipsAtInduction Int      @default(0)
+  inductedAt       DateTime @default(now())
+
+  @@unique([playerId, inductionType, milestoneTierId, championshipYear])
+  @@index([inductionType])
+  @@index([championshipYear])
+  @@index([milestoneTierId, inductedAt])
+  @@index([playerId])
+}
+
+model Clip {
+  id             String   @id @default(cuid())
+  player         Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId       String
+  matchId        String?
+  title          String
+  description    String   @default("")
+  platform       String   @default("other")    // "YouTube" | "Twitch" | "Instagram" | "match-card"
+  url            String                          // external URL or empty string for match-cards
+  thumbnailUrl   String?
+  chipsExtracted Int      @default(0)
+  kills          Int      @default(0)
+  arenaName      String   @default("")
+  tags           String   @default("[]")
+  upvotes        Int      @default(0)
+  downvotes      Int      @default(0)
+  featured       Boolean  @default(false)
+  cardType       String   @default("user-clip")  // "user-clip" | "match-card"
+  matchData      String?                           // JSON: { outcome, chipsLost, snakeLength, durationSec, isOnline }
+  status         String   @default("pending")      // "pending" | "approved" | "rejected" — user clips need admin approval
+  reviewedBy     String?                           // admin playerId who reviewed
+  reviewedAt     DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([playerId, createdAt(sort: Desc)])
+  @@index([featured, createdAt(sort: Desc)])
+  @@index([upvotes(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([cardType, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model ClipUpvote {
+  id       String @id @default(cuid())
+  player   Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  playerId String
+  clipId   String
+  voteType String @default("like") // "like" | "dislike"
+  createdAt DateTime @default(now())
+
+  @@unique([playerId, clipId])
+}
+
+model Follow {
+  id          String   @id @default(cuid())
+  follower    Player   @relation("follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followerId  String
+  following   Player   @relation("following", fields: [followingId], references: [id], onDelete: Cascade)
+  followingId String
+  createdAt   DateTime @default(now())
+
+  @@unique([followerId, followingId])
+  @@index([followingId])
+  @@index([followerId])
+}
+
+model Rival {
+  id             String    @id @default(cuid())
+  player         Player    @relation("rivalOwner", fields: [playerId], references: [id], onDelete: Cascade)
+  playerId       String
+  rivalTag       String
+  rivalName      String    @default("")
+  timesKilledBy  Int       @default(0)
+  timesKilledYou Int       @default(0)
+  lastEncounterAt DateTime?
+  createdAt      DateTime   @default(now())
+
+  @@unique([playerId, rivalTag])
+  @@index([playerId])
+}
+
+model ClanPurchase {
+  id        String   @id @default(cuid())
+  clanTag   String
+  clan      Clan     @relation(fields: [clanTag], references: [tag], onDelete: Cascade)
+  itemId    String   // "member_expansion" | "xp_windfall" | "clan_rename" | "war_shield"
+  cost      Int      // chips spent from treasury
+  purchasedBy String   // userTag of the leader who purchased
+  createdAt DateTime @default(now())
+
+  @@index([clanTag, createdAt(sort: Desc)])
+}
+
+model ClanWar {
+  id            String   @id @default(cuid())
+  declarerTag   String
+  declarer      Clan     @relation("warDeclaringClan", fields: [declarerTag], references: [tag], onDelete: Cascade)
+  targetTag     String
+  target        Clan     @relation("warTargetClan", fields: [targetTag], references: [tag], onDelete: Cascade)
+  wager        Int      // chips wagered by EACH clan (total pot = wager * 2)
+  declarerScore Int      @default(0) // total kills by declarer clan members during war
+  targetScore  Int      @default(0) // total kills by target clan members during war
+  status        String   @default("active") // "active" | "ended"
+  winnerTag    String?  // set when war ends
+  startedAt     DateTime @default(now())
+  endedAt      DateTime?
+
+  @@index([declarerTag, status])
+  @@index([targetTag, status])
+}
+
+// Skin pieces collected from level chests
+// Run: bun run db:push
+model SkinPiece {
+  id          String   @id @default(cuid())
+  playerId    String
+  skinSetId  String
+  pieceIndex  Int      // 0-based index within the set
+  totalPieces Int      // total pieces in this set (e.g., 30)
+  rarity     String   // 'common' | 'rare' | 'epic' | 'legendary'
+  source      String   // 'level_chest' | 'challenge_reward' | 'trade' | 'event'
+  obtainedAt  Int      @default(0)
+
+  player      Player   @relation(fields: [playerId], references: [id])
+  set         CollectionSet @relation(fields: [skinSetId], references: [id])
+
+  @@unique([playerId, skinSetId, pieceIndex])
+}
+
+// Collection sets that can be completed and sacrificed for skins
+// Run: bun run db:push
+model CollectionSet {
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  rewardSkinId  String   // the skin you get from completing
+  rewardRarity   String   // 'common' | 'rare' | 'epic' | 'legendary'
+  totalPieces    Int      @default(30)
+  requiredLevel  Int      @default(1)
+  piecesPerChest Int      @default(2)
+  icon           String   @default("")
+  color          String   @default("")
+
+  pieces         SkinPiece[]
+}
+
+// Crafting transactions (sacrifice history)
+// Run: bun run db:push
+model CraftingTransaction {
+  id               String   @id @default(cuid())
+  playerId         String
+  sacrificedSetId  String
+  resultSkinId     String
+  resultRarity    String
+  resultSkinName   String
+  timestamp        Int      @default(0)
+
+  player           Player   @relation(fields: [playerId], references: [id])
+}
+
+model VerificationToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  email     String
+  playerId  String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@index([token])
+}
+
+// X11: append-only admin action audit trail. Deliberately has NO relation to
+// Player — admin accounts can be deleted/anonymized and the log must survive.
+model AdminAuditLog {
+  id         String   @id @default(cuid())
+  adminId    String   // Player.id of the acting admin
+  adminTag   String   // denormalized VM-XXXXXX tag for quick display
+  action     String   // e.g. 'ban', 'modify_chips', 'clan_disband', 'config_update'
+  targetType String?  // 'player' | 'clan' | 'config' | 'clip' | 'hof'
+  targetId   String?  // userTag / clan tag / config key / clip id
+  details    String?  // JSON string with action-specific payload summary
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([adminId])
+  @@index([action])
+}
+
+// ─── GAME-02: Durable pending match-result queue ─────────────────────────────
+// The game server reports match outcomes via fire-and-forget fetch() to
+// /api/match/result. Previously, if either the game server crashed OR the
+// Next.js process restarted between the moment a player died/extracted and
+// the moment the credit transaction committed, the result was silently LOST.
+// Players who paid a buy-in got NO chips and NO refund.
+//
+// This table fixes that. The game server now writes a `pending` row BEFORE
+// the processing call (via /api/match/result/pending); the processing route
+// marks the row `done` on success. A reaper endpoint sweeps stale `pending`
+// rows (older than 30s) and replays them through the same processor so no
+// chip-crediting outcome is ever dropped on a crash.
+//
+// `signature` is the content-signature computed identically in
+// /api/match/result/route.ts — it provides idempotency: replaying the same
+// body (even with a fresh timestamp) returns the existing pendingId.
+model PendingMatchResult {
+  id          String    @id @default(cuid())
+  signature   String    @unique // content signature — same one computed in /api/match/result
+  payload     String    // full JSON result payload (game-server → match/result body)
+  status      String    @default("pending") // "pending" | "done" | "failed"
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([status, createdAt])
+}
+
+// ─── GAME-03: Durable Match Lifecycle & Crash-Failure Refund Ledger ──────────
+// Represents the authoritative server-side match session. Created at join time
+// when buy-in chips are debited. Updated to SETTLED upon normal outcome (death
+// or extraction). If the game server or arena crashes abnormally before
+// settlement, the session remains ACTIVE with stale heartbeat and is safely
+// detected and refunded exactly once by the crash recovery engine.
+model MatchSession {
+  id              String    @id @default(cuid())
+  playerId        String
+  player          Player    @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  userTag         String
+  arenaId         String
+  serverId        String    @default("default") // game-server ID that hosts this match
+  buyIn           Int       // chips debited at join time
+  ticketUsed      Boolean   @default(false)
+
+  // State machine: ACTIVE -> SETTLED | REFUNDED | ABORTED
+  matchState      String    @default("ACTIVE") // ACTIVE | SETTLED | REFUNDED | ABORTED
+  settlementType  String?   // NORMAL_DEATH | NORMAL_EXTRACTION | SERVER_CRASH | ARENA_FAILURE | HOST_FAILURE | ADMIN_ABORT
+
+  // Idempotent refund audit fields
+  refundStatus    String    @default("NONE")   // NONE | PENDING | REFUNDED
+  refundAmount    Int       @default(0)
+  refundReason    String?   // SERVER_CRASH | ARENA_FAILURE | HOST_FAILURE | ADMIN_ABORT | MATCH_ABORT
+  refundedAt      DateTime?
+
+  // Stats recorded on normal settlement
+  carriedChips    Int       @default(0)
+  kills           Int       @default(0)
+  durationSec     Int       @default(0)
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  settledAt       DateTime?
+  lastHeartbeat   DateTime  @default(now())
+
+  @@index([matchState, serverId])
+  @@index([playerId, matchState])
+  @@index([userTag, matchState])
+  @@index([serverId, lastHeartbeat])
+}
+
+// ─── Durable Financial Transaction Audit Ledger ─────────────────────────────
+// Immutable append-only audit trail for all chip debits, credits, and refunds.
+model TransactionLedger {
+  id           String   @id @default(cuid())
+  playerId     String
+  player       Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  type         String   // "BUY_IN" | "PAYOUT" | "REFUND" | "BONUS" | "PURCHASE"
+  amount       Int      // delta (+/-)
+  balanceAfter Int      // player bankedChips after transaction
+  reason       String   // match_buy_in | match_settlement | server_crash_refund | arena_failure_refund | host_failure_refund | admin_abort_refund
+  referenceId  String?  // MatchSession.id, Purchase.id, etc.
+  metadata     String?  // JSON context (serverId, arenaId, etc.)
+  createdAt    DateTime @default(now())
+
+  @@index([playerId, createdAt(sort: Desc)])
+  @@index([type, createdAt(sort: Desc)])
+  @@index([referenceId])
+}
+

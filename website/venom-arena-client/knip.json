@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/app/**/page.tsx",
+    "src/app/**/layout.tsx",
+    "src/app/**/route.ts",
+    "src/app/**/loading.tsx",
+    "src/app/**/error.tsx",
+    "src/app/**/not-found.tsx",
+    "src/app/**/globals.css",
+    "src/middleware.ts",
+    "mini-services/game-server/index.ts",
+    "tests/smoke.mjs"
+  ],
+  "project": ["src/**/*.{ts,tsx,css}", "mini-services/**/*.{ts,js}"],
+  "ignore": ["scripts/**", "tests/**"],
+  "ignoreDependencies": ["@capacitor/cli", "eslint", "eslint-config-next", "typescript", "tailwindcss", "postcss", "prisma"]
+}

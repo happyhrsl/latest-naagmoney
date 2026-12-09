@@ -1,0 +1,911 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  /* ── New gold/bronze/economy color families (Tailwind v4 @theme) ── */
+  --color-gold: var(--gold);
+  --color-gold-bright: var(--gold-bright);
+  --color-gold-dark: var(--gold-dark);
+  --color-gold-muted: var(--gold-muted);
+  --color-bronze: var(--bronze);
+  --color-bronze-dark: var(--bronze-dark);
+  --color-text-gold: var(--text-gold);
+  --color-chips: var(--chips);
+  --color-reward: var(--reward);
+  --color-jackpot: var(--jackpot);
+  --color-rank-gold: var(--rank-gold);
+  --color-rank-silver: var(--rank-silver);
+  --color-rank-bronze: var(--rank-bronze);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* NaagMoney — premium GOLD + BLACK + DARK BRONZE theme (visual identity update) */
+:root {
+  --radius: 0.625rem;
+  /* ── Dark surfaces (black/charcoal — dominant ~70%) ── */
+  --background: oklch(0.126 0.004 286.0);          /* #0C0C0E — app background */
+  --foreground: oklch(0.786 0.007 106.3);         /* #F5F5F0 — warm off-white text */
+  --card: oklch(0.178 0.006 286.0);               /* #1A1A1D — card base */
+  --card-foreground: oklch(0.786 0.007 106.3);
+  --popover: oklch(0.178 0.006 286.0);
+  --popover-foreground: oklch(0.786 0.007 106.3);
+  --secondary: oklch(0.233 0.007 286.0);          /* #2A2A2E — secondary surface */
+  --secondary-foreground: oklch(0.786 0.007 106.3);
+  --muted: oklch(0.185 0.006 286.0);               /* #1C1C1F — muted surface */
+  --muted-foreground: oklch(0.515 0.013 79.7);    /* #8F8A82 — muted text (lighter for mobile) */
+  /* ── Gold (premium accent ~10% — used sparingly, metallic not yellow) ── */
+  --primary: oklch(0.619 0.139 91.1);             /* #D4AF37 — metallic gold */
+  --primary-foreground: oklch(0.118 0.002 286.3); /* #0A0A0B — DARK text on gold (contrast) */
+  --accent: oklch(0.619 0.139 91.1);               /* gold accent = primary */
+  --accent-foreground: oklch(0.118 0.002 286.3); /* dark text on gold */
+  --ring: oklch(0.619 0.139 91.1);                /* gold focus ring */
+  /* ── Functional (kept distinct from gold) ── */
+  --destructive: oklch(0.519 0.208 25.3);         /* #EF4444 — red */
+  /* ── Borders (subtle dark default, gold for premium edges) ── */
+  --border: oklch(0.233 0.007 286.0);             /* #2A2A2E — default subtle dark */
+  --input: oklch(0.233 0.007 286.0);              /* #2A2A2E */
+  /* ── Charts (gold/bronze/slate — no blue/cyan) ── */
+  --chart-1: oklch(0.619 0.139 91.1);   /* gold */
+  --chart-2: oklch(0.672 0.145 93.2);   /* gold-bright */
+  --chart-3: oklch(0.408 0.063 74.3);   /* bronze */
+  --chart-4: oklch(0.451 0.041 257.4);  /* info-slate (was cyan) */
+  --chart-5: oklch(0.519 0.208 25.3);   /* red */
+  /* ── Sidebar ── */
+  --sidebar: oklch(0.156 0.004 286.1);            /* #141416 */
+  --sidebar-foreground: oklch(0.786 0.007 106.3);
+  --sidebar-primary: oklch(0.619 0.139 91.1);     /* gold */
+  --sidebar-primary-foreground: oklch(0.118 0.002 286.3); /* dark on gold */
+  --sidebar-accent: oklch(0.233 0.007 286.0);
+  --sidebar-accent-foreground: oklch(0.786 0.007 106.3);
+  --sidebar-border: oklch(0.233 0.007 286.0);
+  --sidebar-ring: oklch(0.619 0.139 91.1);        /* gold */
+
+  /* ═══ NEW DESIGN TOKENS — gold + bronze + economy + ranks ═══ */
+  --gold: oklch(0.619 0.139 91.1);                /* #D4AF37 — metallic gold */
+  --gold-bright: oklch(0.672 0.145 93.2);          /* #E8C547 — highlight/active */
+  --gold-dark: oklch(0.483 0.101 86.6);           /* #9A7B2E — gold border */
+  --gold-muted: oklch(0.472 0.087 95.7);           /* #8B7B3A — dusty gold */
+  --bronze: oklch(0.408 0.063 74.3);              /* #7A5F3A — warm bronze */
+  --bronze-dark: oklch(0.292 0.039 72.3);          /* #4A3A26 — deep bronze */
+  --text-gold: oklch(0.672 0.145 93.2);             /* #E8C547 — gold text */
+  --chips: oklch(0.672 0.145 93.2);               /* #E8C547 — chips = wealth */
+  --reward: oklch(0.672 0.145 93.2);               /* #E8C547 — reward gold */
+  --jackpot: oklch(0.715 0.182 95.3);             /* #FFD700 — max gold */
+  --rank-gold: oklch(0.619 0.139 91.1);           /* #D4AF37 */
+  --rank-silver: oklch(0.658 0.011 286.3);        /* #C0C0C8 */
+  --rank-bronze: oklch(0.408 0.063 74.3);         /* #7A5F3A */
+  --success: oklch(0.581 0.192 149.6);            /* #22C55E */
+  --warning: oklch(0.621 0.165 70.1);              /* #F59E0B */
+  --danger: oklch(0.519 0.208 25.3);               /* #EF4444 */
+  --info: oklch(0.451 0.041 257.4);                /* #64748B — muted slate */
+  --glow-gold: oklch(0.619 0.139 91.1 / 0.35);    /* subtle gold glow */
+  --shadow-deep: oklch(0.118 0.002 286.3 / 0.5);  /* deep black shadow */
+}
+
+/* ─── Light Mode Theme (Option A: NaagMoney Golden-Amber #f5a33e Palette) ─── */
+html.light {
+  --background: #f5a33e;                          /* #f5a33e — user-requested golden-amber brand canvas */
+  --foreground: #0f172a;                          /* #0F172A — deep readable text */
+  --card: #ffffff;                                /* elevated clean card surface */
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --secondary: #fef3c7;
+  --secondary-foreground: #78350f;
+  --muted: #fef3c7;
+  --muted-foreground: #334155;                    /* crisp secondary text */
+  --primary: #f5a33e;                             /* #f5a33e — golden-amber brand accent */
+  --primary-foreground: #0f172a;                  /* dark bold text on primary button */
+  --accent: #fffbeb;
+  --accent-foreground: #0f172a;
+  --ring: #f5a33e;
+  --destructive: #ef4444;
+  --border: #fcd34d;                              /* crisp distinct golden border */
+  --input: #fcd34d;
+  --sidebar: #fffdfa;
+  --sidebar-foreground: #0f172a;
+  --sidebar-primary: #f5a33e;
+  --sidebar-primary-foreground: #0f172a;
+  --sidebar-accent: #fffbeb;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: #fcd34d;
+  --sidebar-ring: #f5a33e;
+  --shadow-deep: 0 4px 12px -2px rgba(180, 83, 9, 0.20);
+
+  /* Gold & Economy Tokens in Light Mode */
+  --gold: #b45309;                                /* deep amber-gold for high contrast */
+  --gold-bright: #d97706;
+  --gold-dark: #78350f;
+  --gold-muted: #92400e;
+  --text-gold: #b45309;
+  --chips: #b45309;
+  --reward: #047857;
+  --jackpot: #b45309;
+  --rank-gold: #b45309;
+}
+
+/* Light Mode Page Background: #f5a33e Golden-Amber Canvas */
+html.light,
+html.light body {
+  background-color: #f5a33e !important;
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.22), transparent 50%),
+    radial-gradient(circle at 82% 88%, rgba(180, 83, 9, 0.20), transparent 50%) !important;
+  background-attachment: fixed !important;
+}
+
+/* Transparent root wrapper so #f5a33e shows everywhere around cards */
+html.light div.min-h-dvh.bg-slate-950,
+html.light div.min-h-screen.bg-slate-950 {
+  background-color: transparent !important;
+}
+
+/* Top Navigation Header */
+html.light header {
+  background-color: rgba(255, 255, 255, 0.94) !important;
+  border-bottom-color: rgba(245, 163, 62, 0.45) !important;
+  backdrop-filter: blur(12px) !important;
+  box-shadow: 0 2px 10px rgba(180, 83, 9, 0.10) !important;
+}
+
+/* Card surfaces: clean white card surface for all slate-900 variants */
+html.light .bg-slate-900,
+html.light [class*="bg-slate-900"] {
+  background-color: #ffffff !important;
+  border-color: #fde68a !important;
+  box-shadow: 0 2px 6px -1px rgba(180, 83, 9, 0.08), 0 1px 3px rgba(180, 83, 9, 0.05) !important;
+}
+
+html.light .bg-slate-900:hover,
+html.light [class*="bg-slate-900"]:hover {
+  background-color: #fffdf5 !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 4px 12px rgba(180, 83, 9, 0.14) !important;
+}
+
+/* Card surfaces: warm ivory card surface for all slate-950 variants */
+html.light .bg-slate-950,
+html.light [class*="bg-slate-950"] {
+  background-color: #fef8ee !important;
+  border-color: #fcd34d !important;
+}
+
+/* Exception: the root layout wrappers must remain transparent so the #f5a33e golden canvas shines through! */
+html.light div.min-h-dvh.bg-slate-950,
+html.light div.min-h-screen.bg-slate-950,
+html.light div.bg-slate-950.text-slate-100.font-sans,
+html.light main.bg-slate-950 {
+  background-color: transparent !important;
+}
+
+/* Slate-800 surfaces: clean neutral light card */
+html.light .bg-slate-800,
+html.light [class*="bg-slate-800"] {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+/* Active filter pills & category buttons using bg-slate-800 (e.g. BEGINNER (6) filter, category tabs) */
+html.light button.bg-slate-800,
+html.light [role="button"].bg-slate-800,
+html.light .bg-slate-800.text-white,
+html.light .bg-slate-800.font-bold {
+  background-color: #f5a33e !important;
+  color: #0f172a !important;
+  border-color: #d97706 !important;
+  box-shadow: 0 2px 6px rgba(180, 83, 9, 0.20) !important;
+}
+html.light button.bg-slate-800 *,
+html.light [role="button"].bg-slate-800 *,
+html.light .bg-slate-800.text-white * {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+
+/* Primary / Amber / Gold Buttons in Light Mode */
+html.light button.bg-primary,
+html.light [role="button"].bg-primary,
+html.light button.bg-amber-500,
+html.light [role="button"].bg-amber-500,
+html.light button.bg-gold,
+html.light [role="button"].bg-gold,
+html.light button.bg-gold\/20,
+html.light [role="button"].bg-gold\/20 {
+  background-color: #f5a33e !important;
+  color: #0f172a !important;
+  border: 1px solid #d97706 !important;
+  font-weight: 800 !important;
+  box-shadow: 0 2px 6px rgba(180, 83, 9, 0.20) !important;
+}
+html.light button.bg-primary:hover,
+html.light [role="button"].bg-primary:hover,
+html.light button.bg-amber-500:hover,
+html.light [role="button"].bg-amber-500:hover,
+html.light button.bg-gold:hover,
+html.light [role="button"].bg-gold:hover,
+html.light button.bg-gold\/20:hover,
+html.light [role="button"].bg-gold\/20:hover {
+  background-color: #d97706 !important;
+  color: #0f172a !important;
+}
+html.light button.bg-primary *,
+html.light [role="button"].bg-primary *,
+html.light button.bg-amber-500 *,
+html.light [role="button"].bg-amber-500 *,
+html.light button.bg-gold *,
+html.light [role="button"].bg-gold *,
+html.light button.bg-gold\/20 *,
+html.light [role="button"].bg-gold\/20 * {
+  color: #0f172a !important;
+  font-weight: 800 !important;
+}
+
+/* Active arena selector row */
+html.light .bg-slate-800\/50 {
+  background-color: #fffdf5 !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 2px 8px rgba(245, 163, 62, 0.15) !important;
+}
+
+/* Dark Gradients converted to radiant light cards */
+/* Championship Hero Banner (page.tsx: from-slate-900 to-bronze-dark/40, championships.tsx) */
+html.light .from-slate-900,
+html.light [class*="from-slate-900"],
+html.light .from-slate-950,
+html.light [class*="from-slate-950"],
+html.light .from-amber-950\/40,
+html.light [class*="from-amber-950"] {
+  background: linear-gradient(135deg, #ffffff 0%, #fffdfa 50%, #fef3c7 100%) !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 4px 14px 0 rgba(245, 163, 62, 0.18) !important;
+}
+
+/* Season / Cyber Pass Banner (season-pass.tsx: from-bronze-dark via-slate-900 to-emerald-950) */
+html.light .from-bronze-dark,
+html.light [class*="from-bronze-dark"] {
+  background: linear-gradient(135deg, #ffffff 0%, #fffdfa 50%, #fef3c7 100%) !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 4px 14px 0 rgba(245, 163, 62, 0.18) !important;
+}
+
+/* AdFree Best Seller Pass (AdFree.tsx: from-pink-950/20 to-slate-950) */
+html.light .from-pink-950\/20,
+html.light [class*="from-pink-950"] {
+  background: linear-gradient(135deg, #ffffff 0%, #fdf2f8 50%, #fce7f3 100%) !important;
+  border-color: #f472b6 !important;
+  box-shadow: 0 4px 14px 0 rgba(236, 72, 153, 0.15) !important;
+}
+
+/* Match Cards & Visuals (from-slate-950 via-[#0f1623] to-slate-950 / via-slate-900) */
+html.light .from-slate-950.via-slate-900,
+html.light .from-slate-950.via-\[\#0f1623\],
+html.light .via-\[\#0f1623\] {
+  background: linear-gradient(135deg, #ffffff 0%, #fffdfa 50%, #fef3c7 100%) !important;
+  border-color: #fde68a !important;
+}
+
+/* Championship Prize Tiers */
+html.light .from-slate-200\/5 {
+  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 50%, #f1f5f9 100%) !important;
+  border-color: #94a3b8 !important;
+  box-shadow: 0 4px 12px rgba(100, 116, 139, 0.12) !important;
+}
+html.light .from-orange-950\/15,
+html.light [class*="from-orange-950"] {
+  background: linear-gradient(135deg, #ffffff 0%, #fff7ed 50%, #ffedd5 100%) !important;
+  border-color: #ea580c !important;
+  box-shadow: 0 4px 12px rgba(234, 88, 12, 0.12) !important;
+}
+
+/* Tinted Semantic Cards (Emerald, Red, Amber, Orange) */
+html.light [class*="bg-emerald-950"] {
+  background-color: #ecfdf5 !important;
+  border-color: #6ee7b7 !important;
+}
+html.light [class*="bg-red-950"] {
+  background-color: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+}
+html.light [class*="bg-amber-950"] {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+html.light [class*="bg-orange-950"] {
+  background-color: #fff7ed !important;
+  border-color: #fdba74 !important;
+}
+
+/* CRITICAL TEXT CONTRAST: Crisp readable text hierarchy */
+html.light .text-white {
+  color: #0f172a !important;
+}
+html.light [class*="text-white\/"] {
+  color: #334155 !important;
+}
+.text-black,
+html.light .text-black,
+html.light .text-slate-950,
+html.light .text-slate-900,
+html.light .text-slate-800 {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+html.light .text-slate-100,
+html.light .text-slate-200 {
+  color: #0f172a !important;
+}
+html.light .text-slate-300 {
+  color: #1e293b !important;
+  font-weight: 700 !important;
+}
+html.light .text-slate-400 {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+html.light .text-slate-500 {
+  color: #1e293b !important;
+  font-weight: 700 !important;
+}
+html.light .text-slate-600 {
+  color: #334155 !important;
+  font-weight: 600 !important;
+}
+
+/* Borders */
+html.light .border-slate-800,
+html.light [class*="border-slate-800"],
+html.light .border-slate-700,
+html.light [class*="border-slate-700"],
+html.light .border-slate-900,
+html.light [class*="border-slate-900"] {
+  border-color: #fde68a !important;
+}
+
+/* Progress bar inset tracks */
+html.light .rounded-full.bg-slate-900,
+html.light .rounded-full.bg-slate-950,
+html.light .rounded-full.bg-slate-800 {
+  background-color: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+}
+
+/* Inputs, Selects & Textareas in Light Mode */
+html.light input,
+html.light select,
+html.light textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b !important;
+}
+html.light input:focus,
+html.light select:focus,
+html.light textarea:focus {
+  border-color: #f5a33e !important;
+  outline: 2px solid #f5a33e !important;
+  outline-offset: 1px !important;
+}
+
+/* Jewel accents */
+html.light .text-gold,
+html.light .text-gold-bright,
+html.light [class*="text-amber-"],
+html.light [class*="text-yellow-"],
+html.light [class*="text-orange-"] {
+  color: #b45309 !important;
+  font-weight: 700 !important;
+}
+html.light .text-emerald-400,
+html.light [class*="text-emerald-"] {
+  color: #047857 !important;
+  font-weight: 700 !important;
+}
+html.light .text-rose-400,
+html.light .text-red-400,
+html.light .text-red-500,
+html.light .text-red-600,
+html.light .text-red-700,
+html.light [class*="text-rose-"],
+html.light [class*="text-red-"] {
+  color: #b91c1c !important;
+  font-weight: 800 !important;
+}
+html.light .text-pink-400,
+html.light [class*="text-pink-"] {
+  color: #be185d !important;
+  font-weight: 700 !important;
+}
+html.light .text-cyan-200,
+html.light .text-cyan-300,
+html.light .text-cyan-400,
+html.light [class*="text-cyan-"] {
+  color: #0e7490 !important;
+  font-weight: 700 !important;
+}
+html.light .text-info {
+  color: #0369a1 !important;
+  font-weight: 700 !important;
+}
+html.light .bg-info\/10 {
+  background-color: #f0f9ff !important;
+  border-color: #7dd3fc !important;
+}
+
+/* Light badge pills */
+html.light .bg-gold\/10,
+html.light .bg-gold\/15,
+html.light .bg-amber-500\/10,
+html.light .bg-amber-500\/15,
+html.light .bg-yellow-500\/10,
+html.light .bg-yellow-500\/15 {
+  background-color: #fef3c7 !important;
+  border-color: #fcd34d !important;
+  color: #92400e !important;
+}
+html.light .bg-amber-500\/20 {
+  background-color: #fef3c7 !important;
+  border-color: #f59e0b !important;
+}
+html.light .bg-emerald-500\/10,
+html.light .bg-emerald-500\/15 {
+  background-color: #ecfdf5 !important;
+  border-color: #6ee7b7 !important;
+}
+html.light .bg-emerald-500\/20 {
+  background-color: #d1fae5 !important;
+  border-color: #34d399 !important;
+}
+html.light .bg-red-500\/10,
+html.light .bg-red-500\/15,
+html.light .bg-red-500\/20,
+html.light .bg-rose-500\/10,
+html.light .bg-rose-500\/15,
+html.light .bg-rose-500\/20 {
+  background-color: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #b91c1c !important;
+}
+html.light .bg-bronze-dark\/40 {
+  background-color: #fef3c7 !important;
+  border-color: #fcd34d !important;
+  color: #92400e !important;
+}
+
+/* Action buttons styling */
+html.light button.bg-emerald-600,
+html.light button.bg-emerald-500,
+html.light button.group-hover\:bg-emerald-600 {
+  background-color: #059669 !important;
+  border-color: #047857 !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+}
+html.light button.bg-emerald-600 *,
+html.light button.bg-emerald-500 *,
+html.light button.group-hover\:bg-emerald-600 * {
+  color: #ffffff !important;
+}
+html.light button.group-hover\:bg-emerald-600:hover {
+  background-color: #047857 !important;
+  color: #ffffff !important;
+}
+
+html.light button.bg-rose-500,
+html.light button.bg-rose-600,
+html.light button.bg-red-600,
+html.light button.bg-red-500,
+html.light .bg-rose-500,
+html.light .bg-red-500 {
+  background-color: #dc2626 !important;
+  color: #ffffff !important;
+}
+html.light button.bg-rose-500 *,
+html.light button.bg-rose-600 *,
+html.light button.bg-red-600 *,
+html.light button.bg-red-500 * {
+  color: #ffffff !important;
+}
+
+html.light button.bg-primary,
+html.light .bg-primary {
+  background-color: #f5a33e !important;
+  color: #0f172a !important;
+  border-color: #d97706 !important;
+  font-weight: 800 !important;
+}
+html.light button.bg-primary * {
+  color: #0f172a !important;
+}
+
+html.light button.bg-amber-500 {
+  background-color: #f5a33e !important;
+  border-color: #d97706 !important;
+  color: #0f172a !important;
+  font-weight: 800 !important;
+}
+html.light button.bg-amber-500 * {
+  color: #0f172a !important;
+}
+
+html.light button.bg-gold,
+html.light .bg-gold button {
+  background-color: #f5a33e !important;
+  border-color: #d97706 !important;
+  color: #0f172a !important;
+  font-weight: 800 !important;
+}
+html.light button.bg-gold *,
+html.light .bg-gold button * {
+  color: #0f172a !important;
+}
+
+/* Hover highlights for light buttons */
+html.light .hover\:bg-slate-800:hover,
+html.light .hover\:bg-slate-700:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Dropdown Menus & Popovers */
+html.light [data-slot="dropdown-menu-content"],
+html.light [data-slot="popover-content"] {
+  background-color: #ffffff !important;
+  border-color: #fcd34d !important;
+  box-shadow: 0 10px 25px -5px rgba(180, 83, 9, 0.20) !important;
+}
+html.light [data-slot="dropdown-menu-item"]:hover,
+html.light [data-slot="dropdown-menu-item"]:focus {
+  background-color: #fffbeb !important;
+  color: #b45309 !important;
+}
+
+/* Modal Dialogs in Light Mode */
+html.light [data-slot="dialog-content"],
+html.light [role="dialog"] {
+  background-color: #ffffff !important;
+  border-color: #fcd34d !important;
+  box-shadow: 0 25px 50px -12px rgba(180, 83, 9, 0.25) !important;
+}
+html.light [data-slot="dialog-header"] {
+  background-color: #fffbeb !important;
+  border-bottom: 1px solid #fde68a !important;
+}
+html.light [data-slot="dialog-title"],
+html.light [data-slot="dialog-content"] h2 {
+  color: #1e1b4b !important;
+}
+
+/* Arena Choice Modal dialog */
+html.light .bg-\[\#111118\] {
+  background-color: #ffffff !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 25px 50px -12px rgba(180, 83, 9, 0.25) !important;
+}
+html.light .bg-\[\#111118\] h2 {
+  color: #b45309 !important;
+}
+html.light .bg-\[\#111118\] p {
+  color: #334155 !important;
+  font-weight: 500 !important;
+}
+html.light .bg-\[\#111118\] .bg-amber-500\/10 {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+html.light .bg-\[\#111118\] .bg-emerald-500\/10 {
+  background-color: #ecfdf5 !important;
+  border-color: #6ee7b7 !important;
+}
+html.light .bg-\[\#111118\] .text-amber-400 {
+  color: #b45309 !important;
+}
+html.light .bg-\[\#111118\] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+/* Header Logo Badge: Ensure metallic gold logo rests on a dark background in both themes */
+html.light .va-header-logo-btn,
+html.light button.va-header-logo-btn {
+  background: linear-gradient(135deg, #0b0f19 0%, #030712 100%) !important;
+  background-color: #0b0f19 !important;
+  border: 1px solid rgba(245, 163, 62, 0.45) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22), 0 0 10px rgba(245, 163, 62, 0.12) !important;
+}
+
+/* Panel Tab Button active in Light Mode */
+html.light .va-panel-tab-btn[data-active="true"] {
+  background-color: #fef3c7 !important;
+  border-color: #f59e0b !important;
+  color: #92400e !important;
+}
+html.light .va-panel-tab-btn[data-active="true"] svg {
+  color: #92400e !important;
+}
+html.light .va-panel-tab-btn[data-active="false"] {
+  color: #475569 !important;
+}
+html.light .va-panel-tab-btn[data-active="false"]:hover {
+  color: #0f172a !important;
+  background-color: #f1f5f9 !important;
+}
+
+/* Post-Match Elimination Modal in Light Mode */
+html.light .va-death-modal {
+  background-color: #ffffff !important;
+  border-color: #fca5a5 !important;
+  box-shadow: 0 20px 45px -10px rgba(220, 38, 38, 0.25) !important;
+}
+html.light .va-death-modal .bg-white\/5 {
+  background-color: #fef2f2 !important;
+  border: 1px solid #fee2e2 !important;
+}
+html.light .va-death-modal .bg-white\/10 {
+  background-color: #fee2e2 !important;
+}
+html.light .va-death-modal .text-white {
+  color: #0f172a !important;
+}
+html.light .va-death-modal .text-white\/50,
+html.light .va-death-modal .text-white\/40,
+html.light .va-death-modal .text-white\/60,
+html.light .va-death-modal .text-white\/70 {
+  color: #475569 !important;
+  font-weight: 600 !important;
+}
+html.light .va-death-modal button.bg-white\/5 {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #334155 !important;
+}
+html.light .va-death-modal button.bg-white\/5:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Post-Match Extraction Modal in Light Mode */
+html.light .va-extract-modal {
+  background-color: #ffffff !important;
+  border-color: #f5a33e !important;
+  box-shadow: 0 20px 45px -10px rgba(180, 83, 9, 0.25) !important;
+}
+html.light .va-extract-modal .text-amber-400 {
+  color: #b45309 !important;
+}
+html.light .va-extract-modal .bg-amber-500\/5 {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+html.light .va-extract-modal .text-amber-400\/60 {
+  color: #92400e !important;
+  font-weight: 700 !important;
+}
+html.light .va-extract-modal .bg-white\/5 {
+  background-color: #fef8ee !important;
+  border: 1px solid #fde68a !important;
+}
+html.light .va-extract-modal .text-white {
+  color: #0f172a !important;
+}
+html.light .va-extract-modal .text-white\/40,
+html.light .va-extract-modal .text-white\/50 {
+  color: #78350f !important;
+  font-weight: 600 !important;
+}
+html.light .va-extract-modal button.bg-amber-600 {
+  background-color: #f5a33e !important;
+  border-color: #d97706 !important;
+  color: #0f172a !important;
+}
+html.light .va-extract-modal button.bg-white\/5 {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #334155 !important;
+}
+html.light .va-extract-modal button.bg-white\/5:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Connection Error Modal in Light Mode */
+html.light .va-conn-error-modal {
+  background-color: #ffffff !important;
+  border-color: #fca5a5 !important;
+  box-shadow: 0 20px 45px -10px rgba(220, 38, 38, 0.25) !important;
+}
+html.light .va-conn-error-modal .bg-white\/5 {
+  background-color: #fef2f2 !important;
+  border: 1px solid #fee2e2 !important;
+}
+html.light .va-conn-error-modal .text-white\/85 {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+html.light .va-conn-error-modal .text-white\/40 {
+  color: #64748b !important;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html, body {
+    @apply bg-background text-foreground;
+    min-height: 100vh;
+  }
+  body {
+    background-image:
+      radial-gradient(circle at 18% 8%, oklch(0.619 0.139 91.1 / 0.07), transparent 45%),
+      radial-gradient(circle at 82% 92%, oklch(0.408 0.063 74.3 / 0.05), transparent 45%);
+    background-attachment: fixed;
+  }
+}
+
+/* Custom scrollbar for long lists (gold-tinted) */
+.va-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.va-scroll::-webkit-scrollbar-track { background: transparent; }
+.va-scroll::-webkit-scrollbar-thumb {
+  background: oklch(0.483 0.101 86.6 / 0.5);
+  border-radius: 3px;
+}
+.va-scroll::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.619 0.139 91.1 / 0.7);
+}
+
+/* Subtle gold glow utility (premium highlights only — use sparingly) */
+.va-neon-text {
+  text-shadow: 0 0 8px oklch(0.619 0.139 91.1 / 0.5), 0 0 16px oklch(0.619 0.139 91.1 / 0.25);
+}
+.va-neon-border {
+  box-shadow: 0 0 0 1px oklch(0.619 0.139 91.1 / 0.4), 0 0 16px oklch(0.619 0.139 91.1 / 0.2);
+}
+
+/* Animations */
+@keyframes va-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+.va-pulse { animation: va-pulse 2s ease-in-out infinite; }
+
+@keyframes va-spin-slow {
+  to { transform: rotate(360deg); }
+}
+.va-spin-slow { animation: va-spin-slow 8s linear infinite; }
+
+@keyframes va-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.va-fade-in { animation: va-fade-in 0.35s ease-out; }
+
+@keyframes va-slide-in {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.va-slide-in { animation: va-slide-in 0.3s ease-out; }
+
+/* Prevent text selection on game canvas (inline style on each canvas
+   also sets touch-action:none — both kept for defense-in-depth). */
+
+/* Hide scrollbar for tab strips while keeping scroll */
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Line clamp helpers (in case tailwind plugin absent) */
+.line-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════
+   T3 MOBILE SHELL (audit M1-M6)
+   Pairs with the viewport export in layout.tsx (viewportFit=cover).
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* M6: kill pull-to-refresh + rubber-band scrolling (page-level).
+   The game canvas keeps its own touch-action:none via inline style. */
+html {
+  overscroll-behavior: none;
+}
+body {
+  -webkit-text-size-adjust: 100%; /* M1: no auto text inflation on mobile */
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* M6: iOS Safari ignores user-scalable=no — double-tap zoom is killed by
+   touch-action: manipulation on interactive elements (allows pan, disables
+   the double-tap-to-zoom gesture). */
+button,
+a,
+[role="button"],
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+}
+
+/* M2: safe-area utilities — notch / home-indicator insets. On desktop
+   env() resolves to 0, so these are safe to apply unconditionally. */
+.pt-safe { padding-top: env(safe-area-inset-top); }
+.pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+.pl-safe { padding-left: env(safe-area-inset-left); }
+.pr-safe { padding-right: env(safe-area-inset-right); }
+
+/* M2: true full-height (mobile URL bars) — 100dvh with vh fallback */
+.h-dvh { height: 100dvh; }
+@supports not (height: 100dvh) {
+  .h-dvh { height: 100vh; }
+}
+
+/* Hide mobile touch controls completely on Desktop Browsers */
+@media (hover: hover) and (pointer: fine) {
+  .touch-controls-only {
+    display: none !important;
+  }
+}
+
+
+
+/* Screen-reader / SEO-only utility — visually hidden but crawlable by Google */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+body.nm-hide-seo .nm-root-footer{display:none!important}

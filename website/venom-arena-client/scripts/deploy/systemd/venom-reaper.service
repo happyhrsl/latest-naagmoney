@@ -1,0 +1,28 @@
+[Unit]
+Description=Venom Arena match-result reaper (GAME-02 durability)
+# Sweeps PendingMatchResult rows stuck in `pending` > 30s and replays them
+# through the same chip-credit processor as the live /api/match/result route.
+# Without this sweeper, a crash between death/extract and the credit commit
+# means a player who paid a buy-in never gets their chips/refund.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Deploy layout (see scripts/deploy/deploy.sh):
+#   /opt/venom-arena/web/                 <- web bundle + .env + scripts/
+# ExecStart path is rewritten to the remote `which bun`-resolved bash by
+# deploy.sh (same mechanism as naagmoney-web.service).
+WorkingDirectory=/opt/venom-arena/web
+EnvironmentFile=/opt/venom-arena/web/.env
+# MAIN_SERVER override optional when the web app listens on 127.0.0.1:3000
+Environment=MAIN_SERVER=http://127.0.0.1:3000
+ExecStart=/usr/bin/bash /opt/venom-arena/web/scripts/reaper-cron.sh
+# Hardening: oneshot script only needs its working dir + network
+PrivateTmp=true
+NoNewPrivileges=true
+# Failure visibility: non-zero exit (transport/HTTP error) surfaces here
+SyslogIdentifier=naagmoney-reaper
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,37 @@
+{
+  "timestamp": "2026-10-06T00:26:53.302Z",
+  "scenarioA": {
+    "realPlayers": 37,
+    "botsAlive": 463,
+    "totalAlive": 500,
+    "tickP50": 35.2,
+    "tickP95": 158.61,
+    "tickP99": 193.04,
+    "tickAvg": 67.55,
+    "capEnforcementRejections": 0
+  },
+  "scenarioB": {
+    "activePlayers": 300,
+    "tickP50": 16.03,
+    "tickP95": 24,
+    "tickP99": 31.87,
+    "tickAvg": 13.66
+  },
+  "scenarioC": {
+    "pureBotMs": 66.56,
+    "realPlayerMs": 35.2,
+    "overheadMs": -31.36
+  },
+  "chaosRecovery": {
+    "failoverDurationMs": 8315.7,
+    "successCount": 55,
+    "totalSampled": 55
+  },
+  "databaseConcurrency": {
+    "qps": 0,
+    "p50": 0,
+    "p95": 0,
+    "p99": 0,
+    "max": 0
+  }
+}

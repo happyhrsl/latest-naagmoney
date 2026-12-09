@@ -1,0 +1,98 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway-web-pdb
+  namespace: naagmoney
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: gateway-web
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: game-server-asia-1-pdb
+  namespace: naagmoney
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: game-server
+      region: in
+      slot: "1"
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: game-server-asia-2-pdb
+  namespace: naagmoney
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: game-server
+      region: in
+      slot: "2"
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway-web
+  namespace: naagmoney
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway-web
+  minReplicas: 2
+  maxReplicas: 6
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-fleet
+  namespace: naagmoney
+spec:
+  podSelector:
+    matchLabels:
+      app: redis-fleet
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: game-server
+        - podSelector:
+            matchLabels:
+              app: gateway-web
+      ports:
+        - protocol: TCP
+          port: 6379

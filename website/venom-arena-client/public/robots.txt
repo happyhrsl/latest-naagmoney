@@ -1,0 +1,14 @@
+# https://www.robotstxt.org/robotstxt.html
+# Allow all crawlers full access — we want Google to index the site
+User-agent: *
+Allow: /
+
+# Explicitly allow Google's crawler
+User-agent: Googlebot
+Allow: /
+
+# Disallow API routes (no need to index JSON endpoints)
+Disallow: /api/
+
+# Sitemap location
+Sitemap: https://naagmoney.com/sitemap.xml

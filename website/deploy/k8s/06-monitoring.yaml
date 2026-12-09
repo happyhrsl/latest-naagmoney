@@ -1,0 +1,50 @@
+# Requires the Prometheus Operator (ServiceMonitor/PrometheusRule CRDs).
+# These resources are intentionally separate from the base manifests so a
+# cluster without Prometheus Operator can still deploy the game fleet.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: game-server-fleet
+  namespace: naagmoney
+  labels:
+    app: naagmoney
+spec:
+  selector:
+    matchLabels:
+      app: game-server
+  namespaceSelector:
+    matchNames:
+      - naagmoney
+  endpoints:
+    - port: ws
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: naagmoney-fleet-alerts
+  namespace: naagmoney
+  labels:
+    app: naagmoney
+spec:
+  groups:
+    - name: naagmoney-fleet
+      rules:
+        - alert: NaagMoneyGameServerDown
+          expr: up{namespace="naagmoney",job=~".*game-server-fleet.*"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: NaagMoney game server is down
+            description: A game-server metrics target has been unavailable for more than 2 minutes.
+        - alert: NaagMoneyGameServerNotReady
+          expr: kube_pod_status_ready{namespace="naagmoney",label_app="game-server",condition="true"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: NaagMoney game server pod is not ready
+            description: A game-server pod has remained unready for more than 5 minutes.

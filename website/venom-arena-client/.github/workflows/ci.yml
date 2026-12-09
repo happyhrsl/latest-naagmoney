@@ -1,0 +1,55 @@
+# Venom Arena — CI (audit LAUNCH-11 fix).
+# Runs typecheck + lint + build on every push/PR. Previously there was no CI
+# at all, so every quality claim in RELEASE-CHECKLIST.md was manual and
+# unverifiable.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: bunx prisma generate
+
+      - name: Duplicate-export guard (prevents silent name-collision bugs)
+        run: bun run scripts/check-duplicates.ts
+
+      - name: Typecheck (audit LAUNCH-01 gate)
+        run: bun run typecheck
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Build (audit LAUNCH-01 — type errors now fail the build)
+        run: bun run build
+        env:
+          DATABASE_URL: file:./prisma/ci.db
+          JWT_SECRET: ci-test-secret-32-chars-minimum-length-ok
+          INTERNAL_SECRET: ci-internal-secret-not-dev-secret
+
+      - name: Smoke test (audit LAUNCH-02)
+        env:
+          BASE_URL: http://localhost:3000
+        run: |
+          bunx prisma db push --skip-generate
+          bun .next/standalone/server.js &
+          SERVER_PID=$!
+          sleep 5
+          node tests/smoke.mjs || (kill $SERVER_PID && exit 1)
+          kill $SERVER_PID

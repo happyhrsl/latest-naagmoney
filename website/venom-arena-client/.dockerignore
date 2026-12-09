@@ -1,0 +1,33 @@
+# Files excluded from Docker build context — keeps the image small and fast.
+node_modules
+.next
+.next-prod-build
+.git
+*.log
+*.db
+*.db-journal
+.env
+.env.local
+.env.*.local
+auth.json
+*.keystore
+*.jks
+upload/
+download/
+dev-supervisor.pid
+services-dev.pid
+dev-daemon.pid
+# Android/iOS build artifacts (the web server doesn't need these)
+android/
+ios/
+# Test scripts (already removed from repo, but just in case)
+scripts/t4*.mjs
+scripts/t5*.mjs
+scripts/t6*.mjs
+# Documentation (not needed at runtime)
+*.md
+!DEPLOY.md
+# Docker files themselves (don't include in the build context)
+Dockerfile
+docker-compose.yml
+.dockerignore

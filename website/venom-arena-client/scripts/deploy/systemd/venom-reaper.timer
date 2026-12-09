@@ -1,0 +1,17 @@
+[Unit]
+Description=Run Venom Arena match-result reaper every 60s
+
+[Timer]
+# First sweep 30s after boot, then every 60s while the system is up.
+# AccuracySec=1s keeps the cadence tight — pending rows older than 30s are
+# already past the player-visible retry window, so 60s worst-case drift is
+# the delay floor for a stuck payout.
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=1s
+# Never skip a run because the previous one was missed (e.g. suspended VM)
+Persistent=true
+Unit=naagmoney-reaper.service
+
+[Install]
+WantedBy=timers.target

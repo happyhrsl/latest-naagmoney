@@ -1,0 +1,5 @@
+# Bun test configuration.
+# Preload runs tests/setup.ts before any test file (sets env vars like
+# JWT_SECRET so auth modules don't throw on import).
+[test]
+preload = ["./tests/setup.ts"]

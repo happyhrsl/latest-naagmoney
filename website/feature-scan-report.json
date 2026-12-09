@@ -1,0 +1,427 @@
+[
+  {
+    "category": "Auth",
+    "feature": "CSRF Token Retrieval",
+    "endpoint": "/api/auth/csrf",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 162,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Auth",
+    "feature": "Guest Account Creation (Age-Gated)",
+    "endpoint": "/api/auth/guest",
+    "method": "POST",
+    "status": 200,
+    "durationMs": 73,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Auth",
+    "feature": "Email/Password Login",
+    "endpoint": "/api/auth/login",
+    "method": "POST",
+    "status": 200,
+    "durationMs": 516,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Auth",
+    "feature": "Session Verification (/api/auth/me)",
+    "endpoint": "/api/auth/me",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 33,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Auth",
+    "feature": "Game Token Issuance for WS",
+    "endpoint": "/api/auth/game-token",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 33,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Auth",
+    "feature": "Check Banned Status (Internal RPC)",
+    "endpoint": "/api/auth/check-banned?playerId=cmutlfhn100002zuww7d9f2wf",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 34,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Health Check",
+    "endpoint": "/api/health",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 132,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Arena Stats Overview",
+    "endpoint": "/api/arena-stats",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 68,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Regional Server Routing",
+    "endpoint": "/api/player/region-server",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 43,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Leaderboard (Global Chips)",
+    "endpoint": "/api/leaderboard?type=chips",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 586,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Hall of Fame Inductees",
+    "endpoint": "/api/hof/inductees",
+    "method": "GET",
+    "status": 401,
+    "durationMs": 360,
+    "passed": false,
+    "notes": "Failed with HTTP 401: {\"error\":\"Unauthorized\"}",
+    "error": "{\"error\":\"Unauthorized\"}"
+  },
+  {
+    "category": "Menus",
+    "feature": "Hall of Fame Stats",
+    "endpoint": "/api/hof/stats",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 322,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Championship Standings",
+    "endpoint": "/api/championship/standings",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 32,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Championship Archives",
+    "endpoint": "/api/championship/archives",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 23,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Community Clips Feed",
+    "endpoint": "/api/clips",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 58,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Player Milestones",
+    "endpoint": "/api/player/milestones",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 63,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Player Challenges",
+    "endpoint": "/api/player/challenges",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 66,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Menus",
+    "feature": "Match History Ledger",
+    "endpoint": "/api/player/match-history",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 38,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "Control Scheme Preferences",
+    "endpoint": "/api/player/control-scheme",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 52,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "Save Control Scheme",
+    "endpoint": "/api/player/control-scheme",
+    "method": "POST",
+    "status": 200,
+    "durationMs": 40,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "Save Arena Background Preference",
+    "endpoint": "/api/player/background",
+    "method": "POST",
+    "status": 200,
+    "durationMs": 43,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "Terms of Service Page",
+    "endpoint": "/terms",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 81,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "Privacy Policy Page",
+    "endpoint": "/privacy",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 105,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Settings",
+    "feature": "PWA Offline Fallback Page",
+    "endpoint": "/offline",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 60,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Shops",
+    "feature": "Active Pass Restoration (/api/store/restore)",
+    "endpoint": "/api/store/restore",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 50,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Shops",
+    "feature": "Hourly Chip Claim",
+    "endpoint": "/api/player/hourly",
+    "method": "POST",
+    "status": 400,
+    "durationMs": 32,
+    "passed": false,
+    "notes": "Failed with HTTP 400: {\"error\":\"Hourly claim on cooldown. Wait a bit!\"}",
+    "error": "{\"error\":\"Hourly claim on cooldown. Wait a bit!\"}"
+  },
+  {
+    "category": "Shops",
+    "feature": "Daily Reward Claim",
+    "endpoint": "/api/player/daily",
+    "method": "POST",
+    "status": 400,
+    "durationMs": 56,
+    "passed": false,
+    "notes": "Failed with HTTP 400: {\"error\":\"Already claimed today. Come back tomorrow!\"}",
+    "error": "{\"error\":\"Already claimed today. Come back tomorrow!\"}"
+  },
+  {
+    "category": "Shops",
+    "feature": "Daily Claims Calendar",
+    "endpoint": "/api/player/claims/calendar",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 32,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Shops",
+    "feature": "Cosmetic Equip (skin-default)",
+    "endpoint": "/api/player/cosmetic",
+    "method": "POST",
+    "status": 404,
+    "durationMs": 31,
+    "passed": false,
+    "notes": "Failed with HTTP 404: {\"error\":\"Cosmetic not found.\"}",
+    "error": "{\"error\":\"Cosmetic not found.\"}"
+  },
+  {
+    "category": "Shops",
+    "feature": "Custom Skin Storage",
+    "endpoint": "/api/player/custom-skins",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 35,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Shops",
+    "feature": "Pre-Join Ad Gate Verification",
+    "endpoint": "/api/ads/gate",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 47,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Profiles",
+    "feature": "Public Profile View",
+    "endpoint": "/api/player/public-profile?tag=VIPER-ADMIN",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 40,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Profiles",
+    "feature": "Social Counts (Friends/Rivals/Clans)",
+    "endpoint": "/api/player/social-counts",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 46,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Profiles",
+    "feature": "Referral Code & Stats",
+    "endpoint": "/api/player/referral",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 57,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Profiles",
+    "feature": "Clan Directory Listing",
+    "endpoint": "/api/clans/list",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 29,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Profiles",
+    "feature": "Clan Stats Overview",
+    "endpoint": "/api/clans/stats",
+    "method": "GET",
+    "status": 401,
+    "durationMs": 594,
+    "passed": false,
+    "notes": "Failed with HTTP 401: {\"error\":\"Unauthorized\"}",
+    "error": "{\"error\":\"Unauthorized\"}"
+  },
+  {
+    "category": "Admin",
+    "feature": "Admin Dashboard Overview",
+    "endpoint": "/api/admin/dashboard",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 258,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Admin",
+    "feature": "Admin System Monitor",
+    "endpoint": "/api/admin/monitor",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 132,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Admin",
+    "feature": "Admin Economy Metrics",
+    "endpoint": "/api/admin/economy",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 59,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Admin",
+    "feature": "Admin Persistent Audit Logs",
+    "endpoint": "/api/admin/audit-logs",
+    "method": "GET",
+    "status": 200,
+    "durationMs": 82,
+    "passed": true,
+    "notes": "OK (HTTP 200)"
+  },
+  {
+    "category": "Security",
+    "feature": "Mutating Route Without CSRF Rejection (expect 403)",
+    "endpoint": "/api/player/cosmetic",
+    "method": "POST",
+    "status": 403,
+    "durationMs": 10,
+    "passed": true,
+    "notes": "OK (HTTP 403)"
+  },
+  {
+    "category": "Security",
+    "feature": "Protected Route Without Auth (expect 401)",
+    "endpoint": "/api/player/match-history",
+    "method": "GET",
+    "status": 401,
+    "durationMs": 41,
+    "passed": true,
+    "notes": "OK (HTTP 401)"
+  }
+]

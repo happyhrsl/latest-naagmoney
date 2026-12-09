@@ -1,0 +1,16 @@
+#!/bin/bash
+# Pre-push hook: blocks force-push to main (prevents history rewrite).
+# GitHub branch protection is the real fix (requires public repo or Pro),
+# but this catches accidental `git push --force` on this machine.
+while read local_ref local_sha remote_ref remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" ]] && [[ "$remote_sha" != "0000000000000000000000000000000000000000" ]]; then
+    if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+      echo "❌ BLOCKED: force-push to main detected (non-fast-forward)." >&2
+      echo "   Force-push rewrites history and can revert others' work." >&2
+      echo "   To override (only if intentional): git push --no-verify --force-with-lease origin main" >&2
+      echo "   Better: git pull --rebase origin main && git push origin main" >&2
+      exit 1
+    fi
+  fi
+done
+exit 0

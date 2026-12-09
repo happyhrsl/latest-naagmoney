@@ -1,0 +1,69 @@
+name: NaagMoney Production CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  validate-server:
+    name: Game Server Validation (venom-arena-server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Game Server Dependencies
+        working-directory: ./venom-arena-server
+        run: bun install
+
+      - name: Typecheck Game Server
+        working-directory: ./venom-arena-server
+        run: bunx tsc --noEmit
+
+      - name: Dockerfile Build Test
+        run: docker build -t naagmoney-server:ci ./venom-arena-server
+
+  validate-client:
+    name: Client & Gateway Validation (venom-arena-client)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install Client Dependencies
+        working-directory: ./venom-arena-client
+        run: bun install
+
+      - name: Generate Prisma Client
+        working-directory: ./venom-arena-client
+        run: bunx prisma generate
+
+      - name: Typecheck Client
+        working-directory: ./venom-arena-client
+        run: bun run typecheck
+
+      - name: Run Unit & Integration Tests
+        working-directory: ./venom-arena-client
+        env:
+          DATABASE_URL: file:./prisma/ci.db
+          JWT_SECRET: ci-test-secret-32-chars-minimum-length-ok
+          INTERNAL_SECRET: ci-internal-secret-not-dev-secret
+        run: bun test tests/unit/ tests/integration/
+
+      - name: Build Next.js Production Bundle
+        working-directory: ./venom-arena-client
+        env:
+          DATABASE_URL: file:./prisma/ci.db
+          JWT_SECRET: ci-test-secret-32-chars-minimum-length-ok
+          INTERNAL_SECRET: ci-internal-secret-not-dev-secret
+        run: bun run build

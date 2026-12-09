@@ -1,0 +1,114 @@
+# NaagMoney game-server slot template.
+# This file is documentation/template input, not a directly applied Kubernetes manifest.
+# Generate one independently addressed slot per SERVER_ID.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: game-server-${REGION_SLUG}-${SLOT}
+  namespace: naagmoney
+  labels:
+    app: game-server
+    region: ${REGION}
+    slot: "${SLOT}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: game-server
+      region: ${REGION}
+      slot: "${SLOT}"
+  template:
+    metadata:
+      labels:
+        app: game-server
+        region: ${REGION}
+        slot: "${SLOT}"
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: game-server
+              topologyKey: kubernetes.io/hostname
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: game-server
+          image: naagmoney/game-server:${RELEASE_TAG}
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3001
+              name: ws
+          env:
+            - name: REGION
+              value: "${REGION}"
+            - name: GAME_SERVER_PORT
+              value: "3001"
+            - name: PORT
+              value: "3001"
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: fleet-secrets
+                  key: redis-url
+            - name: MAIN_SERVER
+              value: "http://gateway-service:3000"
+            - name: INTERNAL_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: fleet-secrets
+                  key: internal-secret
+            - name: SERVER_ID
+              value: "game-server-${REGION_SLUG}-${SLOT}"
+            - name: PUBLIC_HOST
+              value: "${PUBLIC_HOST}"
+            - name: PUBLIC_PORT
+              value: "443"
+            - name: PUBLIC_WS_URL
+              value: "wss://${PUBLIC_HOST}"
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - "/bin/sh"
+                  - "-c"
+                  - "wget --post-data='' --header=\"x-internal-secret: $INTERNAL_SECRET\" http://127.0.0.1:3001/drain || true"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3001
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 3001
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "768Mi"
+            limits:
+              cpu: "2000m"
+              memory: "2048Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: game-server-${REGION_SLUG}-${SLOT}
+  namespace: naagmoney
+spec:
+  type: ClusterIP
+  ports:
+    - port: 3001
+      targetPort: 3001
+      name: ws
+  selector:
+    app: game-server
+    region: ${REGION}
+    slot: "${SLOT}"

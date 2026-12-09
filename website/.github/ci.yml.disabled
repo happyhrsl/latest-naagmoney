@@ -1,0 +1,171 @@
+name: NaagMoney CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: naagmoney-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  server-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bun test
+
+  client-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run check:fleet-slots
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://venom:venom@127.0.0.1:5432/naagmoney?schema=public
+      JWT_SECRET: ci-test-jwt-secret
+      INTERNAL_SECRET: ci-test-internal-secret
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: nohup bun scripts/dev-postgres.ts > /tmp/naagmoney-postgres.log 2>&1 &
+        working-directory: venom-arena-client
+      - run: |
+          for i in {1..30}; do
+            (echo > /dev/tcp/127.0.0.1/5432) >/dev/null 2>&1 && exit 0
+            sleep 1
+          done
+          cat /tmp/naagmoney-postgres.log
+          exit 1
+      - run: bunx prisma generate
+      - run: bunx prisma db push --accept-data-loss
+      - run: bun run test:unit
+
+  client-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: client-check
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bun run build
+
+
+  production-manifest-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bun run check:production-manifests
+
+  fleet-chaos-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-server
+    env:
+      NODE_ENV: test
+      INTERNAL_SECRET: ci-fleet-internal-secret
+      REQUIRE_DISTRIBUTED_REGISTRY: "false"
+      LOAD_TEST_MODE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bun ../scripts/test-fleet-multi-process.ts
+      - name: Capture fleet test logs on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/naagmoney-fleet.log ]; then cat /tmp/naagmoney-fleet.log; fi
+
+  production-migration-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - name: Require reviewed Prisma migration history
+        run: bun run check:production-migrations
+
+  production-release-preflight:
+    needs: [production-migration-check, production-manifest-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: venom-arena-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - name: Run repository production release gates
+        run: bun run check:production-release

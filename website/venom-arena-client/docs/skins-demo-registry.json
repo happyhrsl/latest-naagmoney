@@ -1,0 +1,749 @@
+{
+  "registry": "venom-arena-premium-skins",
+  "version": 1,
+  "count": 12,
+  "currency": "chips",
+  "skins": [
+    {
+      "id": "molten_core",
+      "name": "Molten Core",
+      "tier": "Legendary",
+      "price": 2800,
+      "pitch": "Cracked basalt shell with lava running underneath. The cracks pulse as the snake moves.",
+      "palette": [
+        "#ffb347",
+        "#ff5a12",
+        "#7a2408",
+        "#2a1108"
+      ],
+      "pattern": {
+        "type": "cracks",
+        "params": {
+          "step": 1,
+          "color": "#ffd25a",
+          "width": 1.5,
+          "pulse": 2.4,
+          "spread": 1.3
+        }
+      },
+      "glow": {
+        "color": "#ff5a12",
+        "strength": 0.85,
+        "pulse": 0.25
+      },
+      "trail": {
+        "type": "embers",
+        "params": {
+          "rate": 22,
+          "size": 2.4,
+          "life": 0.9,
+          "rise": 34,
+          "colors": [
+            "#ffd66b",
+            "#ff7a1a",
+            "#ff3d00"
+          ]
+        }
+      },
+      "death": {
+        "type": "eruption",
+        "params": {
+          "count": 90,
+          "speed": 260,
+          "gravity": 300,
+          "life": 1.4,
+          "size": 3.2,
+          "colors": [
+            "#ffe08a",
+            "#ff7a1a",
+            "#ff3d00",
+            "#7a2408"
+          ]
+        }
+      },
+      "extra": {
+        "type": "heatShimmer",
+        "params": {
+          "rings": 3,
+          "speed": 1.1,
+          "color": "#ff7a1a"
+        }
+      }
+    },
+    {
+      "id": "deep_freeze",
+      "name": "Deep Freeze",
+      "tier": "Premium",
+      "price": 900,
+      "pitch": "Cut ice facets with a frost sparkle trail that hangs in the arena for a moment.",
+      "palette": [
+        "#eaf9ff",
+        "#9fd8f2",
+        "#4aa3d6",
+        "#1d5f8f"
+      ],
+      "pattern": {
+        "type": "facets",
+        "params": {
+          "step": 2,
+          "color": "#ffffff",
+          "alpha": 0.35,
+          "sparkle": 1.6
+        }
+      },
+      "glow": {
+        "color": "#6fd3ff",
+        "strength": 0.7,
+        "pulse": 0.12
+      },
+      "trail": {
+        "type": "frost",
+        "params": {
+          "rate": 16,
+          "size": 3,
+          "life": 1.3,
+          "drift": 10,
+          "colors": [
+            "#ffffff",
+            "#bde9ff",
+            "#6fd3ff"
+          ]
+        }
+      },
+      "death": {
+        "type": "shatter",
+        "params": {
+          "count": 60,
+          "speed": 210,
+          "gravity": 120,
+          "life": 1.4,
+          "size": 5.5,
+          "spin": 5,
+          "colors": [
+            "#ffffff",
+            "#bde9ff",
+            "#4aa3d6"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "circuit_breaker",
+      "name": "Circuit Breaker",
+      "tier": "Premium",
+      "price": 1200,
+      "pitch": "Matte black board with neon traces. A light pulse runs from head to tail on a loop.",
+      "palette": [
+        "#33434f",
+        "#22303a",
+        "#161f26",
+        "#0c1216"
+      ],
+      "pattern": {
+        "type": "circuit",
+        "params": {
+          "step": 1,
+          "color": "#22ffd0",
+          "dim": "#1a9f88",
+          "width": 1.5,
+          "pulseSpeed": 0.35
+        }
+      },
+      "glow": {
+        "color": "#22ffd0",
+        "strength": 0.9,
+        "pulse": 0.18
+      },
+      "trail": {
+        "type": "dataPulse",
+        "params": {
+          "rate": 14,
+          "size": 2.6,
+          "life": 0.8,
+          "drift": 6,
+          "colors": [
+            "#22ffd0",
+            "#0affc0",
+            "#7dfff0"
+          ]
+        }
+      },
+      "death": {
+        "type": "shortCircuit",
+        "params": {
+          "count": 55,
+          "speed": 240,
+          "gravity": 40,
+          "life": 1.1,
+          "size": 2.6,
+          "bolts": 8,
+          "colors": [
+            "#22ffd0",
+            "#ffffff",
+            "#0f5f52"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "galaxy_drift",
+      "name": "Galaxy Drift",
+      "tier": "Legendary",
+      "price": 3200,
+      "pitch": "A window into deep space, with a nebula smear left behind on every turn.",
+      "palette": [
+        "#3a2270",
+        "#241553",
+        "#150d34",
+        "#080519"
+      ],
+      "pattern": {
+        "type": "starfield",
+        "params": {
+          "step": 1,
+          "stars": 2,
+          "twinkle": 2.8,
+          "colors": [
+            "#ffffff",
+            "#cbb8ff",
+            "#8fd8ff"
+          ]
+        }
+      },
+      "glow": {
+        "color": "#7a4cff",
+        "strength": 0.8,
+        "pulse": 0.2
+      },
+      "trail": {
+        "type": "nebula",
+        "params": {
+          "rate": 7,
+          "size": 4.5,
+          "life": 1.5,
+          "grow": 7,
+          "colors": [
+            "#7a4cff",
+            "#c05bff",
+            "#2f6bff"
+          ]
+        }
+      },
+      "death": {
+        "type": "supernova",
+        "params": {
+          "count": 110,
+          "speed": 300,
+          "gravity": 0,
+          "life": 1.5,
+          "size": 2.4,
+          "ring": true,
+          "colors": [
+            "#ffffff",
+            "#c05bff",
+            "#7a4cff",
+            "#2f6bff"
+          ]
+        }
+      },
+      "extra": {
+        "type": "orbit",
+        "params": {
+          "speed": 2.2,
+          "radius": 2.6,
+          "color": "#8fd8ff"
+        }
+      }
+    },
+    {
+      "id": "gold_foil",
+      "name": "Gold Foil",
+      "tier": "Premium",
+      "price": 1400,
+      "pitch": "Brushed gold with a highlight band that sweeps down the body.",
+      "palette": [
+        "#fff0b8",
+        "#f0c24a",
+        "#b8862a",
+        "#6f4d12"
+      ],
+      "pattern": {
+        "type": "sheen",
+        "params": {
+          "band": 0.16,
+          "speed": 0.32,
+          "color": "#fffbe6",
+          "shade": "#5a3c0d"
+        }
+      },
+      "glow": {
+        "color": "#ffcc4d",
+        "strength": 0.65,
+        "pulse": 0.1
+      },
+      "trail": {
+        "type": "flakes",
+        "params": {
+          "rate": 10,
+          "size": 2.6,
+          "life": 1.1,
+          "gravity": 60,
+          "spin": 7,
+          "colors": [
+            "#fff0b8",
+            "#f0c24a",
+            "#b8862a"
+          ]
+        }
+      },
+      "death": {
+        "type": "coinBurst",
+        "params": {
+          "count": 45,
+          "speed": 230,
+          "gravity": 420,
+          "life": 1.4,
+          "size": 5,
+          "spin": 9,
+          "colors": [
+            "#fff0b8",
+            "#f0c24a",
+            "#b8862a"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "venom_drip",
+      "name": "Venom Drip",
+      "tier": "Premium",
+      "price": 1000,
+      "pitch": "Acid green with heavy mottling and drops that fall off the belly.",
+      "palette": [
+        "#d8ff3c",
+        "#8fd41a",
+        "#4e8a0d",
+        "#25460a"
+      ],
+      "pattern": {
+        "type": "mottle",
+        "params": {
+          "step": 1,
+          "color": "#2c5a0a",
+          "alpha": 0.55,
+          "size": 0.55,
+          "drips": 0.5
+        }
+      },
+      "glow": {
+        "color": "#a6ff1a",
+        "strength": 0.7,
+        "pulse": 0.16
+      },
+      "trail": {
+        "type": "acid",
+        "params": {
+          "rate": 18,
+          "size": 2.8,
+          "life": 1.2,
+          "gravity": 90,
+          "colors": [
+            "#d8ff3c",
+            "#8fd41a",
+            "#4e8a0d"
+          ]
+        }
+      },
+      "death": {
+        "type": "splash",
+        "params": {
+          "count": 70,
+          "speed": 200,
+          "gravity": 340,
+          "life": 1.4,
+          "size": 4,
+          "colors": [
+            "#d8ff3c",
+            "#8fd41a",
+            "#4e8a0d"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "glitch",
+      "name": "Glitch",
+      "tier": "Legendary",
+      "price": 2600,
+      "pitch": "RGB split and jitter slabs. It dies by scattering into pixels.",
+      "palette": [
+        "#e8ecf2",
+        "#9aa4b2",
+        "#4d5765",
+        "#1c2029"
+      ],
+      "pattern": {
+        "type": "rgbSplit",
+        "params": {
+          "offset": 2.6,
+          "rate": 14,
+          "slabs": 3,
+          "red": "#ff2f6e",
+          "cyan": "#2ff0ff"
+        }
+      },
+      "glow": {
+        "color": "#ff2f6e",
+        "strength": 0.55,
+        "pulse": 0.5
+      },
+      "trail": {
+        "type": "artifacts",
+        "params": {
+          "rate": 16,
+          "size": 3.4,
+          "life": 0.6,
+          "drift": 4,
+          "colors": [
+            "#ff2f6e",
+            "#2ff0ff",
+            "#e8ecf2"
+          ]
+        }
+      },
+      "death": {
+        "type": "pixelScatter",
+        "params": {
+          "count": 100,
+          "speed": 190,
+          "gravity": 0,
+          "life": 1.3,
+          "size": 4,
+          "colors": [
+            "#ff2f6e",
+            "#2ff0ff",
+            "#e8ecf2",
+            "#4d5765"
+          ]
+        }
+      },
+      "extra": {
+        "type": "scanlines",
+        "params": {
+          "gap": 5,
+          "alpha": 0.18,
+          "flicker": 9
+        }
+      }
+    },
+    {
+      "id": "holo_prism",
+      "name": "Holo Prism",
+      "tier": "Legendary",
+      "price": 3600,
+      "pitch": "Rainbow interference bands that shift as the body turns.",
+      "palette": [
+        "#ffffff",
+        "#dfe8ff",
+        "#bcd0f5",
+        "#9fb4e0"
+      ],
+      "pattern": {
+        "type": "interference",
+        "params": {
+          "bands": 2.2,
+          "speed": 70,
+          "alpha": 0.62,
+          "light": 62
+        }
+      },
+      "glow": {
+        "color": "#b9a3ff",
+        "strength": 0.75,
+        "pulse": 0.22
+      },
+      "trail": {
+        "type": "spectrum",
+        "params": {
+          "rate": 14,
+          "size": 4.2,
+          "life": 1,
+          "drift": 8,
+          "hueSpeed": 120
+        }
+      },
+      "death": {
+        "type": "prismBurst",
+        "params": {
+          "count": 80,
+          "speed": 270,
+          "gravity": 0,
+          "life": 1.4,
+          "size": 3,
+          "rays": 10
+        }
+      },
+      "extra": {
+        "type": "halo",
+        "params": {
+          "width": 3.4,
+          "alpha": 0.16,
+          "hueSpeed": 60
+        }
+      }
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "tier": "Premium",
+      "price": 1300,
+      "pitch": "Near black volcanic glass with a violet rim light down one side.",
+      "palette": [
+        "#33253f",
+        "#241a2c",
+        "#161020",
+        "#0a0710"
+      ],
+      "pattern": {
+        "type": "edgeLight",
+        "params": {
+          "color": "#a24dff",
+          "width": 0.42,
+          "offset": 0.52,
+          "angle": -0.9,
+          "sparkle": 0.6
+        }
+      },
+      "glow": {
+        "color": "#a24dff",
+        "strength": 0.7,
+        "pulse": 0.14
+      },
+      "trail": {
+        "type": "smoke",
+        "params": {
+          "rate": 7,
+          "size": 3.4,
+          "life": 1.3,
+          "grow": 6,
+          "colors": [
+            "#3a2050",
+            "#5a2f7a",
+            "#a24dff"
+          ]
+        }
+      },
+      "death": {
+        "type": "shardFall",
+        "params": {
+          "count": 55,
+          "speed": 190,
+          "gravity": 380,
+          "life": 1.4,
+          "size": 6,
+          "spin": 6,
+          "colors": [
+            "#100b16",
+            "#241a2c",
+            "#a24dff"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "coral_reef",
+      "name": "Coral Reef",
+      "tier": "Premium",
+      "price": 900,
+      "pitch": "Soft reef spots over warm coral, with a steady stream of bubbles.",
+      "palette": [
+        "#ff9e7a",
+        "#f2765a",
+        "#c94f47",
+        "#7d2f33"
+      ],
+      "pattern": {
+        "type": "spots",
+        "params": {
+          "step": 1,
+          "color": "#ffe3c9",
+          "ring": "#8f3a3a",
+          "size": 0.42,
+          "breathe": 1.3
+        }
+      },
+      "glow": {
+        "color": "#ff7a5c",
+        "strength": 0.6,
+        "pulse": 0.12
+      },
+      "trail": {
+        "type": "bubbles",
+        "params": {
+          "rate": 9,
+          "size": 3.6,
+          "life": 1.6,
+          "rise": 40,
+          "colors": [
+            "#d9f7ff",
+            "#a8e6ff",
+            "#ffffff"
+          ]
+        }
+      },
+      "death": {
+        "type": "bubblePop",
+        "params": {
+          "count": 50,
+          "speed": 150,
+          "gravity": -60,
+          "life": 1.4,
+          "size": 6,
+          "colors": [
+            "#d9f7ff",
+            "#a8e6ff",
+            "#ff9e7a"
+          ]
+        }
+      },
+      "extra": null
+    },
+    {
+      "id": "plasma_arc",
+      "name": "Plasma Arc",
+      "tier": "Legendary",
+      "price": 3000,
+      "pitch": "Electric arcs jump between segments and snap out into the arena.",
+      "palette": [
+        "#dff6ff",
+        "#7fd4ff",
+        "#2b8fe0",
+        "#123a6b"
+      ],
+      "pattern": {
+        "type": "arcs",
+        "params": {
+          "reach": 4,
+          "chance": 0.45,
+          "color": "#ffffff",
+          "hot": "#7fd4ff",
+          "width": 1.6
+        }
+      },
+      "glow": {
+        "color": "#4fd8ff",
+        "strength": 0.9,
+        "pulse": 0.4
+      },
+      "trail": {
+        "type": "sparks",
+        "params": {
+          "rate": 20,
+          "size": 2.2,
+          "life": 0.6,
+          "gravity": 30,
+          "colors": [
+            "#ffffff",
+            "#7fd4ff",
+            "#2b8fe0"
+          ]
+        }
+      },
+      "death": {
+        "type": "discharge",
+        "params": {
+          "count": 70,
+          "speed": 320,
+          "gravity": 0,
+          "life": 1.2,
+          "size": 2.4,
+          "bolts": 12,
+          "colors": [
+            "#ffffff",
+            "#7fd4ff",
+            "#2b8fe0"
+          ]
+        }
+      },
+      "extra": {
+        "type": "field",
+        "params": {
+          "count": 3,
+          "reach": 22,
+          "color": "#7fd4ff"
+        }
+      }
+    },
+    {
+      "id": "royal_serpent",
+      "name": "Royal Serpent",
+      "tier": "Legendary",
+      "price": 4000,
+      "pitch": "Ermine pattern in cream and black, with a gold crown that rides on the head.",
+      "palette": [
+        "#fdf6e3",
+        "#efe0bd",
+        "#d8c391",
+        "#a98f57"
+      ],
+      "pattern": {
+        "type": "ermine",
+        "params": {
+          "step": 2,
+          "color": "#141018",
+          "size": 0.3,
+          "headMark": "crown",
+          "crown": "#ffd76a"
+        }
+      },
+      "glow": {
+        "color": "#ffd76a",
+        "strength": 0.6,
+        "pulse": 0.1
+      },
+      "trail": {
+        "type": "goldDust",
+        "params": {
+          "rate": 13,
+          "size": 2,
+          "life": 1.3,
+          "drift": 8,
+          "colors": [
+            "#ffd76a",
+            "#fff3c4",
+            "#c9a13a"
+          ]
+        }
+      },
+      "death": {
+        "type": "regalBurst",
+        "params": {
+          "count": 75,
+          "speed": 240,
+          "gravity": 160,
+          "life": 1.4,
+          "size": 3.4,
+          "rays": 8,
+          "colors": [
+            "#ffd76a",
+            "#fff3c4",
+            "#141018"
+          ]
+        }
+      },
+      "extra": {
+        "type": "dust",
+        "params": {
+          "rate": 6,
+          "size": 1.8,
+          "color": "#ffd76a"
+        }
+      }
+    }
+  ]
+}

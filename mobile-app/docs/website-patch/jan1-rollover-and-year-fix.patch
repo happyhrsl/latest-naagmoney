@@ -1,0 +1,917 @@
+diff --git a/venom-arena-client/ADMIN-GUIDE.md b/venom-arena-client/ADMIN-GUIDE.md
+index 7bcdb8e3..bd688531 100644
+--- a/venom-arena-client/ADMIN-GUIDE.md
++++ b/venom-arena-client/ADMIN-GUIDE.md
+@@ -297,10 +297,22 @@ Admin actions are logged **PERSISTENTLY** in the database (`AdminAuditLog` table
+ `GET /api/admin/economy` — wallet-reset status, active-pass count, total
+ tickets in circulation, plan catalog.
+ 
+-Automatic reset: on Jan 1 (IST) the first authenticated request triggers an
+-idempotent bulk `bankedChips -> 0` (marker: GameConfig key
+-`wallet_reset_year`). Live matches settle into the zeroed wallet afterwards.
+-Player re-registration / balances are unaffected otherwise.
++Automatic Jan 1 close (fully automatic — NO admin action needed): on Jan 1
++(IST) the first authenticated request triggers ONE protected transaction that
++(1) ranks the finished year's championship from PRE-reset chips and writes a
++permanent final-standings snapshot (GameConfig key
++`championship_final_standings_<year>`), (2) zeroes every wallet, (3) pays the
++top-100 championship prizes into the fresh wallets, (4) inducts the Hall of
++Fame, and (5) writes the archive row. Marker: GameConfig key
++`wallet_reset_year`. Live matches settle into the zeroed wallet afterwards.
++Wrong winners are impossible — standings always come from pre-reset chips and
++prizes are always paid after the reset. If an admin manually ran
++`POST /api/admin/championship/finalize` before the flip, the automatic close
++does not pay twice; it re-credits the prize chips the reset zeroed.
++
++Player re-registration / balances are unaffected otherwise. Championship
++standings, registration, archives and seasonal holiday bonuses all use the
++real IST year (never a hardcoded year) — no January code edits needed.
+ 
+ ### Admin UI — Economy tab & player Pass & Tickets (2026-09-05)
+ 
+diff --git a/venom-arena-client/src/app/api/admin/championship/finalize/route.ts b/venom-arena-client/src/app/api/admin/championship/finalize/route.ts
+index 5a09e4c8..e87ec803 100644
+--- a/venom-arena-client/src/app/api/admin/championship/finalize/route.ts
++++ b/venom-arena-client/src/app/api/admin/championship/finalize/route.ts
+@@ -2,16 +2,28 @@ import { NextRequest, NextResponse } from 'next/server';
+ import { db } from '@/lib/db';
+ import { requireAdmin } from '@/lib/api-helpers';
+ import { logAdminAction } from '@/lib/audit';
+-import { CHAMPIONSHIP_PRIZE_TIERS } from '@/lib/game-config';
+-
+-// POST /api/admin/championship/finalize   body: { year?: number }
++import { championshipYear } from '@/lib/game-config';
++import {
++  finalizeChampionshipInTx,
++  rankRegistrations,
++  writeFinalStandingsSnapshot,
++  type FinalizeRankRow,
++} from '@/lib/championship-finalize';
++
++// POST /api/admin/championship/finalize   body: { year?: number, force?: boolean }
++//
++// Year-end championship finalization — the MANUAL fallback payout tool.
++// This is now a BACKUP: on Jan 1 (IST) the automatic year-close in
++// lib/year-rollover.ts runs the same logic by itself (snapshot -> crown ->
++// reset -> pay -> archive in one protected step). An admin only needs this
++// route if the automation must be run by hand for an older year.
+ //
+-// Year-end championship finalization — the one-shot payout tool. Runs the Jan 1
+-// close for a completed championship year:
++// What it does for the given year:
+ //   1. Loads that year's ACTIVE registrations (banned players excluded — same
+ //      policy as the standings API and lobby leaderboard).
+ //   2. Ranks by bankedChips desc -> level desc -> join date asc (identical to
+-//      the live standings API).
++//      the live standings API) and writes the permanent final-standings
++//      snapshot to GameConfig BEFORE touching wallets.
+ //   3. Pays the top-100 chip prizes atomically (5M / 2.5M / 1M / 250K).
+ //   4. Inducts the top 100 into the Hall of Fame (inductionType='championship',
+ //      badges crown/silver/bronze/contender — same resolution as
+@@ -24,32 +36,19 @@ import { CHAMPIONSHIP_PRIZE_TIERS } from '@/lib/game-config';
+ //   - Idempotent money path: if the archive row already says
+ //     payoutsProcessed=true the route refuses (409) — prizes can never be
+ //     paid twice for the same year.
+-//   - Default year = last completed calendar year; finalizing the CURRENT
++//   - Default year = last completed IST calendar year; finalizing the CURRENT
+ //     calendar year requires { force: true } (e.g. testing).
+-//   - Run this BEFORE the Jan 1 wallet reset (wallet reset zeroes bankedChips,
+-//     which is the source of truth for final standings).
+-
+-function prizeForRank(rank: number) {
+-  if (rank === 1) return CHAMPIONSHIP_PRIZE_TIERS[0];
+-  if (rank <= 10) return CHAMPIONSHIP_PRIZE_TIERS[1];
+-  if (rank <= 50) return CHAMPIONSHIP_PRIZE_TIERS[2];
+-  if (rank <= 100) return CHAMPIONSHIP_PRIZE_TIERS[3];
+-  return null;
+-}
+-
+-function hofBadgeForRank(rank: number): string {
+-  if (rank === 1) return 'crown';
+-  if (rank <= 10) return 'silver';
+-  if (rank <= 50) return 'bronze';
+-  return 'contender';
+-}
++//   - TIMING NOTE: run this BEFORE the Jan 1 IST wallet flip — the automatic
++//     flip computes its winners from PRE-reset chips, so a manual finalize
++//     any time before midnight is safe; its prizes are re-credited
++//     automatically after the reset (see year-rollover.ts rescue path).
+ 
+ export async function POST(req: NextRequest) {
+   const { session, error } = await requireAdmin();
+   if (error) return error;
+ 
+   const body = await req.json().catch(() => ({})) as { year?: number; force?: boolean };
+-  const currentCalYear = new Date().getUTCFullYear();
++  const currentCalYear = championshipYear(); // IST — same calendar as the wallet flip
+   const year = Number(body.year) || currentCalYear - 1;
+ 
+   if (!Number.isInteger(year) || year < 2020 || year > 2100) {
+@@ -62,7 +61,8 @@ export async function POST(req: NextRequest) {
+     );
+   }
+ 
+-  // Idempotency gate — refuse if this year was already finalized & paid.
++  // Idempotency gate — refuse early (nice 409) if this year was already
++  // finalized & paid. The transaction below re-checks the same gate.
+   const existingArchive = await db.championshipArchive.findUnique({ where: { year } });
+   if (existingArchive?.payoutsProcessed) {
+     return NextResponse.json(
+@@ -71,157 +71,69 @@ export async function POST(req: NextRequest) {
+     );
+   }
+ 
+-  // ── Load + rank the year's eligible registrations ────────────────────────
+-  const regs = await db.championshipRegistration.findMany({
+-    where: { year, isActive: true },
+-    include: { player: { select: {
+-      id: true, userTag: true, name: true, country: true, bankedChips: true,
+-      level: true, clanTag: true, createdAt: true, banned: true,
+-    }}},
+-  });
+-  const eligible = regs.filter((r) => !r.player.banned);
+-  if (eligible.length === 0) {
+-    return NextResponse.json({ error: `No active (non-banned) registrations for year ${year} — nothing to finalize.` }, { status: 400 });
+-  }
+-
+-  const sorted = [...eligible]
+-    .map((r) => ({
+-      playerId: r.player.id,
+-      userTag: r.player.userTag,
+-      name: r.player.name,
+-      country: r.player.country,
+-      bankedChips: r.player.bankedChips,
+-      level: r.player.level,
+-      clanTag: r.player.clanTag || '',
+-      createdAt: r.player.createdAt.getTime(),
+-    }))
+-    .sort((a, b) => {
+-      if (b.bankedChips !== a.bankedChips) return b.bankedChips - a.bankedChips;
+-      if (b.level !== a.level) return b.level - a.level;
+-      return a.createdAt - b.createdAt;
+-    });
+-
+-  const winners = sorted.slice(0, 100)
+-    .map((c, i) => ({ ...c, rank: i + 1, prize: prizeForRank(i + 1) }))
+-    .filter((c) => c.prize !== null);
+-
+-  const winner = sorted[0];
+-
+-  // Top clan = most members inside the top 100 (tie -> first encountered),
+-  // matching the archive field's documented meaning.
+-  const clanCount = new Map<string, { count: number; chips: number }>();
+-  for (const c of sorted.slice(0, 100)) {
+-    if (!c.clanTag) continue;
+-    const e = clanCount.get(c.clanTag) ?? { count: 0, chips: 0 };
+-    e.count += 1;
+-    e.chips += c.bankedChips;
+-    clanCount.set(c.clanTag, e);
+-  }
+-  let topClan: { tag: string; count: number } | null = null;
+-  for (const [tag, e] of clanCount) {
+-    if (!topClan || e.count > topClan.count) topClan = { tag, count: e.count };
+-  }
+-  let topClanName: string | null = null;
+-  if (topClan) {
+-    const clan = await db.clan.findUnique({ where: { tag: topClan.tag }, select: { name: true } });
+-    topClanName = clan?.name ?? topClan.tag;
+-  }
+-
+-  // ── Single transaction: payouts + inductions + archive ───────────────────
+-  // Kept deliberately SHORT (batched statements, not per-winner queries) —
+-  // SQLite interactive transactions hold the write lock, so long-running
+-  // transactions stall under concurrent reader traffic.
++  // ── Single transaction: snapshot + payouts + inductions + archive ────────
++  // Kept deliberately SHORT (batched statements, not per-winner queries).
+   try {
+     const result = await db.$transaction(async (tx) => {
+-      // 1) Prize payouts — one updateMany per distinct reward tier
+-      const byReward = new Map<number, string[]>();
+-      for (const w of winners) {
+-        const ids = byReward.get(w.prize!.chipsReward) ?? [];
+-        ids.push(w.playerId);
+-        byReward.set(w.prize!.chipsReward, ids);
+-      }
+-      let paid = 0;
+-      for (const [reward, ids] of byReward) {
+-        const res = await tx.player.updateMany({
+-          where: { id: { in: ids } },
+-          data: { bankedChips: { increment: reward }, totalEarned: { increment: reward } },
+-        });
+-        paid += res.count;
+-      }
+-
+-      // 2) HOF inductions — same badge/title resolution as /api/hof/induct so
+-      //    manual and automated entries are indistinguishable.
+-      const hofRows = winners.map((w) => ({
+-        playerId: w.playerId,
+-        inductionType: 'championship' as const,
+-        championshipYear: year,
+-        championshipRank: w.rank,
+-        hofBadge: hofBadgeForRank(w.rank),
+-        title: w.prize!.title.replace(/2026/g, String(year)),
+-        chipsAtInduction: w.bankedChips,
+-      }));
+-      // skipDuplicates is unsupported on SQLite — replace any pre-existing
+-      // (e.g. manually inducted) championship entries for this year with the
+-      // canonical finalization records.
+-      await tx.hallOfFameEntry.deleteMany({
+-        where: { inductionType: 'championship', championshipYear: year },
+-      });
+-      await tx.hallOfFameEntry.createMany({ data: hofRows });
+-      const inducted = hofRows.length;
+-
+-      // 3) Archive row — payoutsProcessed=true is the idempotency gate
+-      const archive = await tx.championshipArchive.upsert({
+-        where: { year },
+-        create: {
+-          year,
+-          title: `${year} Annual NaagMoney World Championship`,
+-          status: 'completed',
+-          winnerTag: winner.userTag,
+-          winnerName: winner.name,
+-          winnerCountry: winner.country,
+-          winnerClanTag: winner.clanTag || null,
+-          winnerChips: winner.bankedChips,
+-          totalParticipants: sorted.length,
+-          topClanTag: topClan?.tag ?? null,
+-          topClanName: topClanName,
+-          payoutsProcessed: true,
+-          finalizedAt: new Date(),
+-        },
+-        update: {
+-          status: 'completed',
+-          winnerTag: winner.userTag,
+-          winnerName: winner.name,
+-          winnerCountry: winner.country,
+-          winnerClanTag: winner.clanTag || null,
+-          winnerChips: winner.bankedChips,
+-          totalParticipants: sorted.length,
+-          topClanTag: topClan?.tag ?? null,
+-          topClanName: topClanName,
+-          payoutsProcessed: true,
+-          finalizedAt: new Date(),
+-        },
++      // Snapshot + rank from CURRENT (pre-reset) chips — the authoritative
++      // year-end standings. Written first so the record exists even if a
++      // later step fails (the whole tx would roll back; the retry rewrites it).
++      const regs = await tx.championshipRegistration.findMany({
++        where: { year, isActive: true },
++        include: { player: { select: {
++          id: true, userTag: true, name: true, country: true, bankedChips: true,
++          level: true, clanTag: true, createdAt: true, banned: true,
++        }}},
+       });
+-
+-      return { paid, inducted, archive };
++      const ranked: FinalizeRankRow[] = rankRegistrations(regs
++        .filter((r) => !r.player.banned)
++        .map((r) => ({
++          playerId: r.player.id,
++          userTag: r.player.userTag,
++          name: r.player.name,
++          country: r.player.country,
++          bankedChips: r.player.bankedChips,
++          level: r.player.level,
++          clanTag: r.player.clanTag || '',
++          createdAt: r.player.createdAt.getTime(),
++          gamesPlayed: r.gamesPlayed,
++        })));
++      const snapshotRows = await writeFinalStandingsSnapshot(tx, year, 'manual-finalize', ranked);
++
++      const outcome = await finalizeChampionshipInTx(tx, year, { preRanked: ranked.length > 0 ? ranked : undefined });
++      return { outcome, snapshotRows };
+     }, { maxWait: 10_000, timeout: 60_000 });
+ 
++    if (result.outcome.status === 'already_processed') {
++      return NextResponse.json(
++        { error: `Championship ${year} was already finalized and payouts processed. Payouts cannot run twice.`, alreadyFinalized: true },
++        { status: 409 },
++      );
++    }
++    if (result.outcome.status === 'no_registrations') {
++      return NextResponse.json({ error: `No active (non-banned) registrations for year ${year} — nothing to finalize.` }, { status: 400 });
++    }
++
+     await logAdminAction(session, 'championship_finalize', 'championship', String(year), {
+-      totalParticipants: sorted.length,
+-      winnersPaid: result.paid,
+-      inducted: result.inducted,
+-      winner: winner.userTag,
+-      topClan: topClan?.tag ?? null,
++      totalParticipants: result.outcome.totalParticipants,
++      winnersPaid: result.outcome.winnersPaid,
++      inducted: result.outcome.inducted,
++      snapshotRows: result.snapshotRows,
++      winner: result.outcome.winner?.tag ?? null,
++      topClan: result.outcome.topClan?.tag ?? null,
+     });
+ 
+     return NextResponse.json({
+       ok: true,
+       year,
+-      totalParticipants: sorted.length,
+-      winnersPaid: result.paid,
+-      inducted: result.inducted,
+-      winner: { tag: winner.userTag, name: winner.name, chips: winner.bankedChips },
+-      topClan: topClan ? { tag: topClan.tag, members: topClan.count } : null,
+-      archiveId: result.archive.id,
++      totalParticipants: result.outcome.totalParticipants,
++      winnersPaid: result.outcome.winnersPaid,
++      inducted: result.outcome.inducted,
++      snapshotRows: result.snapshotRows,
++      winner: result.outcome.winner
++        ? { tag: result.outcome.winner.tag, name: result.outcome.winner.name, chips: result.outcome.winner.chips }
++        : null,
++      topClan: result.outcome.topClan ? { tag: result.outcome.topClan.tag, members: result.outcome.topClan.count } : null,
+     });
+   } catch (e) {
+     console.error('[admin/championship/finalize] error', e);
+diff --git a/venom-arena-client/src/app/api/championship/archives/route.ts b/venom-arena-client/src/app/api/championship/archives/route.ts
+index 83ca7a2b..66c6ed61 100644
+--- a/venom-arena-client/src/app/api/championship/archives/route.ts
++++ b/venom-arena-client/src/app/api/championship/archives/route.ts
+@@ -5,6 +5,7 @@
+  */
+ import { NextResponse } from 'next/server';
+ import { db } from '@/lib/db';
++import { championshipYear } from '@/lib/game-config';
+ 
+ export async function GET() {
+   const archives = await db.championshipArchive.findMany({
+@@ -27,6 +28,6 @@ export async function GET() {
+       payoutsProcessed: a.payoutsProcessed,
+       finalizedAt: a.finalizedAt?.toISOString() ?? null,
+     })),
+-    currentYear: 2026,
++    currentYear: championshipYear(), // IST, per request — never hardcoded
+   });
+ }
+diff --git a/venom-arena-client/src/app/api/championship/register/route.ts b/venom-arena-client/src/app/api/championship/register/route.ts
+index 0e1f7e1e..e06a845e 100644
+--- a/venom-arena-client/src/app/api/championship/register/route.ts
++++ b/venom-arena-client/src/app/api/championship/register/route.ts
+@@ -1,8 +1,8 @@
+ import { NextResponse } from 'next/server';
+ import { db } from '@/lib/db';
+ import { getSession } from '@/lib/auth';
++import { championshipYear } from '@/lib/game-config';
+ 
+-const CURRENT_YEAR = 2026;
+ const MAX_GAMES = 10000;
+ 
+ // POST /api/championship/register — Register for the current year's championship
+@@ -12,6 +12,8 @@ export async function POST() {
+     if (!session) {
+       return NextResponse.json({ error: 'Not signed in.' }, { status: 401 });
+     }
++    // IST calendar year, computed per request — never a hardcoded constant.
++    const CURRENT_YEAR = championshipYear();
+ 
+     const player = await db.player.findUnique({
+       where: { userTag: session.userTag },
+@@ -65,6 +67,7 @@ export async function GET() {
+     if (!session) {
+       return NextResponse.json({ error: 'Not signed in.' }, { status: 401 });
+     }
++    const CURRENT_YEAR = championshipYear(); // IST, per request
+ 
+     const player = await db.player.findUnique({
+       where: { userTag: session.userTag },
+diff --git a/venom-arena-client/src/app/api/championship/standings/route.ts b/venom-arena-client/src/app/api/championship/standings/route.ts
+index 2a2170dc..7a11a8dc 100644
+--- a/venom-arena-client/src/app/api/championship/standings/route.ts
++++ b/venom-arena-client/src/app/api/championship/standings/route.ts
+@@ -12,9 +12,7 @@
+ import { NextRequest, NextResponse } from 'next/server';
+ import { db } from '@/lib/db';
+ import { getSession } from '@/lib/auth';
+-import { countryFlag, CHAMPIONSHIP_PRIZE_TIERS, regionOf } from '@/lib/game-config';
+-
+-const CURRENT_YEAR = 2026;
++import { championshipYear, yearizePrizeTitle, CHAMPIONSHIP_PRIZE_TIERS, countryFlag, regionOf } from '@/lib/game-config';
+ 
+ function prizeForRank(rank: number) {
+   if (rank === 1) return CHAMPIONSHIP_PRIZE_TIERS[0];
+@@ -33,6 +31,10 @@ function rankCat(rank: number): string {
+ 
+ export async function GET(req: NextRequest) {
+   const session = await getSession();
++  // The championship year is computed PER REQUEST from the IST calendar —
++  // never a hardcoded constant (a frozen 2026 constant kept serving stale
++  // standings after every Jan 1 flip).
++  const CURRENT_YEAR = championshipYear();
+   const u = new URL(req.url);
+   const scope  = u.searchParams.get('scope')  || 'global';
+   const region = u.searchParams.get('region') || '';
+@@ -159,7 +161,7 @@ export async function GET(req: NextRequest) {
+     const p = prizeForRank(c.rank);
+     return {
+       ...c,
+-      prize: p ? { chipsReward: p.chipsReward, crownTitle: p.crownTitle } : null,
++      prize: p ? { chipsReward: p.chipsReward, crownTitle: yearizePrizeTitle(p.crownTitle, CURRENT_YEAR) } : null,
+       efficiency: c.gamesPlayed > 0 ? Math.round(c.bankedChips / c.gamesPlayed) : 0,
+       flag: countryFlag(c.country),
+     };
+@@ -184,7 +186,7 @@ export async function GET(req: NextRequest) {
+         bankedChips: me.bankedChips,
+         gamesPlayed: me.gamesPlayed,
+         efficiency: me.gamesPlayed > 0 ? Math.round(me.bankedChips / me.gamesPlayed) : 0,
+-        prize: prizeForRank(me.rank) ? { chipsReward: prizeForRank(me.rank)!.chipsReward, crownTitle: prizeForRank(me.rank)!.crownTitle } : null,
++        prize: prizeForRank(me.rank) ? { chipsReward: prizeForRank(me.rank)!.chipsReward, crownTitle: yearizePrizeTitle(prizeForRank(me.rank)!.crownTitle, CURRENT_YEAR) } : null,
+         gapAbove: above ? above.bankedChips - me.bankedChips : null,
+         gapBelow: below ? me.bankedChips - below.bankedChips : null,
+         aboveName: above?.name ?? null,
+diff --git a/venom-arena-client/src/app/api/hof/induct/route.ts b/venom-arena-client/src/app/api/hof/induct/route.ts
+index c12e9dc7..ddd346af 100644
+--- a/venom-arena-client/src/app/api/hof/induct/route.ts
++++ b/venom-arena-client/src/app/api/hof/induct/route.ts
+@@ -1,7 +1,7 @@
+ import { NextResponse } from 'next/server';
+ import { db } from '@/lib/db';
+ import { getSession } from '@/lib/auth';
+-import { HALL_OF_FAME_TIERS, CHAMPIONSHIP_PRIZE_TIERS } from '@/lib/game-config';
++import { HALL_OF_FAME_TIERS, CHAMPIONSHIP_PRIZE_TIERS, yearizePrizeTitle } from '@/lib/game-config';
+ import { verifyInternalSecret } from '@/lib/api-helpers';
+ import { logAdminAction } from '@/lib/audit';
+ 
+@@ -85,7 +85,7 @@ export async function POST(req: Request) {
+         return false;
+       });
+       if (prize) {
+-        resolvedTitle = prize.title.replace(/2026/, String(championshipYear));
++        resolvedTitle = yearizePrizeTitle(prize.title, championshipYear);
+       }
+     }
+   }
+diff --git a/venom-arena-client/src/app/api/player/daily/route.ts b/venom-arena-client/src/app/api/player/daily/route.ts
+index 1cf7ae4e..407f7b28 100644
+--- a/venom-arena-client/src/app/api/player/daily/route.ts
++++ b/venom-arena-client/src/app/api/player/daily/route.ts
+@@ -3,7 +3,7 @@ import { db } from '@/lib/db';
+ import { getSession } from '@/lib/auth';
+ import { toProfile } from '@/lib/player-helpers';
+ import { utcToday } from '@/lib/date-utils';
+-import { DAILY_REWARDS, levelRewardMultiplier, STREAK_MILESTONES, SEASONAL_BONUS_DAYS } from '@/lib/game-config';
++import { DAILY_REWARDS, levelRewardMultiplier, STREAK_MILESTONES, seasonalBonusFor } from '@/lib/game-config';
+ import { playerActionLimit } from '@/lib/api-helpers';
+ 
+ // POST /api/player/daily  — claim today's daily reward (idempotent per day)
+@@ -60,8 +60,8 @@ export async function POST() {
+       // Level-scaled multiplier
+       const lvlMult = levelRewardMultiplier(player.level);
+ 
+-      // Seasonal bonus check
+-      const seasonal = SEASONAL_BONUS_DAYS[today] ?? null;
++      // Seasonal bonus check (year-agnostic — same holiday repeats every year)
++      const seasonal = seasonalBonusFor(today);
+       const seasonalMult = seasonal ? seasonal.multiplier : 1;
+ 
+       // Final reward = base × level × seasonal
+diff --git a/venom-arena-client/src/app/api/player/hourly/route.ts b/venom-arena-client/src/app/api/player/hourly/route.ts
+index dbfd457b..4d2a7b50 100644
+--- a/venom-arena-client/src/app/api/player/hourly/route.ts
++++ b/venom-arena-client/src/app/api/player/hourly/route.ts
+@@ -3,7 +3,7 @@ import { randomInt } from 'crypto';
+ import { db } from '@/lib/db';
+ import { getSession } from '@/lib/auth';
+ import { toProfile } from '@/lib/player-helpers';
+-import { HOURLY_REWARD_MIN, HOURLY_REWARD_MAX, levelRewardMultiplier, SEASONAL_BONUS_DAYS } from '@/lib/game-config';
++import { HOURLY_REWARD_MIN, HOURLY_REWARD_MAX, levelRewardMultiplier, seasonalBonusFor } from '@/lib/game-config';
+ import { playerActionLimit } from '@/lib/api-helpers';
+ import { utcToday } from '@/lib/date-utils';
+ 
+@@ -61,9 +61,9 @@ export async function POST() {
+       // Level multiplier
+       const lvlMult = levelRewardMultiplier(player.level);
+ 
+-      // Seasonal bonus
++      // Seasonal bonus (year-agnostic — same holiday repeats every year)
+       const today = utcToday();
+-      const seasonal = SEASONAL_BONUS_DAYS[today] ?? null;
++      const seasonal = seasonalBonusFor(today);
+       const seasonalMult = seasonal ? seasonal.multiplier : 1;
+ 
+       // Final reward
+diff --git a/venom-arena-client/src/components/panels/admin/guide/section-championships.tsx b/venom-arena-client/src/components/panels/admin/guide/section-championships.tsx
+index 730c4080..4d53a405 100644
+--- a/venom-arena-client/src/components/panels/admin/guide/section-championships.tsx
++++ b/venom-arena-client/src/components/panels/admin/guide/section-championships.tsx
+@@ -19,19 +19,25 @@ export function SectionChampionships() {
+         </Bullet>
+       </ul>
+ 
+-      <SubHeading>Finalization (Jan 1 close)</SubHeading>
++      <SubHeading>Finalization (Jan 1 close) — AUTOMATIC since the Jan-1 automation fix</SubHeading>
+       <ul className="space-y-1.5 ml-1">
+         <Bullet>
+-          Run <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">POST /api/admin/championship/finalize</code> with body <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">{`{ "year": 2026 }`}</code> (defaults to the last completed calendar year; admin session required).
++          <strong className="text-emerald-400">No admin action needed.</strong> On Jan 1 (IST) the first authenticated request triggers the automatic year-close: it ranks the finished year from PRE-reset chips, writes a permanent final-standings snapshot (GameConfig key <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">championship_final_standings_&lt;year&gt;</code>), zeroes every wallet, pays the top-100 prizes into the fresh wallets, inducts the Hall of Fame, and writes the archive — all in ONE protected transaction (same CAS marker as the wallet reset: <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">wallet_reset_year</code>).
+         </Bullet>
+         <Bullet>
+-          One transaction does everything: pays top-100 chip prizes (5M / 2.5M / 1M / 250K), inducts the top 100 into the Hall of Fame (badges crown / silver / bronze / contender), and writes the archive row (winner, top clan, participants, payoutsProcessed).
++          Wrong winners are now impossible: standings are always computed from year-end (pre-reset) chips, and prizes are always paid AFTER the reset, so winners start the new year holding exactly their prize chips.
+         </Bullet>
+         <Bullet>
+-          <strong className="text-amber-400">Idempotency:</strong> once the archive row says payoutsProcessed, the route refuses with 409 — prizes can never be paid twice. Finalizing the current (unfinished) calendar year requires <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">{`{ "force": true }`}</code> (testing only).
++          If an admin already ran the manual finalize BEFORE the flip, the automatic close does not pay twice — it re-credits the prize chips that the reset zeroed, so winners still keep their prizes.
+         </Bullet>
+         <Bullet>
+-          <strong className="text-red-400">Order matters:</strong> run finalization BEFORE the Jan 1 wallet reset — the reset zeroes bankedChips, which is the source of truth for final standings. Check the reset status in the Economy tab first.
++          Manual fallback (old years / emergencies): <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">POST /api/admin/championship/finalize</code> with body <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">{`{ "year": 2025 }`}</code> (defaults to the last completed IST calendar year; admin session required). Same ranking, same snapshot, same idempotency.
++        </Bullet>
++        <Bullet>
++          <strong className="text-amber-400">Idempotency:</strong> once the archive row says payoutsProcessed, both the automatic close and the manual route refuse a second payout — prizes can never be paid twice. Finalizing the current (unfinished) calendar year requires <code className="text-[11px] font-mono text-slate-300 bg-slate-800 px-1 rounded">{`{ "force": true }`}</code> (testing only).
++        </Bullet>
++        <Bullet>
++          The Economy tab <strong className="text-red-400">Force wallet reset</strong> button zeroes wallets WITHOUT crowning/paying the championship — do not use it as a year-close (the Jan 1 automatic close is the safe path).
+         </Bullet>
+         <Bullet>
+           Banned players are excluded automatically (same filter as the standings API), so banned accounts can never occupy a prize spot.
+diff --git a/venom-arena-client/src/components/panels/championships.tsx b/venom-arena-client/src/components/panels/championships.tsx
+index c770735d..6512e887 100644
+--- a/venom-arena-client/src/components/panels/championships.tsx
++++ b/venom-arena-client/src/components/panels/championships.tsx
+@@ -24,7 +24,7 @@ import {
+   type ClanEntry,
+   type ArchiveEntry,
+ } from './championships/standings-table';
+-import { countryFlag, type InspectedPlayer } from '@/lib/game-config';
++import { countryFlag, championshipYear, type InspectedPlayer } from '@/lib/game-config';
+ 
+ // ============================================================================
+ // Types
+@@ -293,7 +293,7 @@ export function Championships({ onToast, onInspectPlayer }: ChampionshipsProps)
+ 
+   async function handleRegister() {
+     if (registered) {
+-      notify('You are already registered for the 2026 Championship — play games to climb ranks!', 'info', onToast);
++      notify(`You are already registered for the ${championshipYear()} Championship — play games to climb ranks!`, 'info', onToast);
+       return;
+     }
+     try {
+@@ -305,7 +305,7 @@ export function Championships({ onToast, onInspectPlayer }: ChampionshipsProps)
+       if (res.ok && data) {
+         setRegistered(true);
+         setGamesPlayed(data.gamesPlayed ?? 0);
+-        notify('🏆 REGISTERED FOR THE 2026 ANNUAL NAAGMONEY WORLD CHAMPIONSHIP! Match limit: 10,000 — good luck!', 'success', onToast);
++        notify(`🏆 REGISTERED FOR THE ${championshipYear()} ANNUAL NAAGMONEY WORLD CHAMPIONSHIP! Match limit: 10,000 — good luck!`, 'success', onToast);
+         fetchStandings(true); fetchClans();
+       } else {
+         notify(data?.error || `Registration failed (server error ${res.status}).`, 'error', onToast);
+@@ -386,7 +386,7 @@ export function Championships({ onToast, onInspectPlayer }: ChampionshipsProps)
+             <Sparkles className="w-2.5 h-2.5 sm:w-3 sm:h-3" /> JAN 1 HALL OF FAME PAYOUT
+           </span>
+         </div>
+-        <h1 className="text-lg sm:text-2xl md:text-3xl font-black text-white tracking-tight lg:text-sm">2026 ANNUAL NAAGMONEY WORLD CHAMPIONSHIP</h1>
++        <h1 className="text-lg sm:text-2xl md:text-3xl font-black text-white tracking-tight lg:text-sm">{championshipYear()} ANNUAL NAAGMONEY WORLD CHAMPIONSHIP</h1>
+         <p className="text-[11px] sm:text-xs md:text-sm text-slate-300 mt-1.5 sm:mt-2 lg:text-[11px] max-w-3xl leading-relaxed">
+           Join anytime during the year! Play up to 10,000 ranked games. When the year ends, the <strong className="text-amber-300">top 100 registered players with the most banked chips</strong> share a massive chip prize pool and are permanently inducted into the Hall of Fame on January 1st — track your position across Global, Regional, National, and Clan standings!
+         </p>
+diff --git a/venom-arena-client/src/components/panels/championships/player-status-card.tsx b/venom-arena-client/src/components/panels/championships/player-status-card.tsx
+index ea184173..7b5e627b 100644
+--- a/venom-arena-client/src/components/panels/championships/player-status-card.tsx
++++ b/venom-arena-client/src/components/panels/championships/player-status-card.tsx
+@@ -2,6 +2,7 @@
+ 
+ import {
+   CHAMPIONSHIP_PRIZE_TIERS,
++  championshipYear,
+ } from '@/lib/game-config';
+ import {
+   MicroLabel,
+@@ -167,10 +168,10 @@ export function PlayerStatusCard({ registered, mySummary, player, gamesPlayed, o
+           </div>
+           <div className="p-2 sm:p-3 rounded-xl border border-slate-800 bg-slate-900/60 lg:p-1.5">
+             <MicroLabel className="text-[10px] sm:text-[11px]">STATUS</MicroLabel>
+-            <div className="text-[11px] sm:text-sm font-bold text-white mt-1 lg:text-[11px]">{registered ? '✅ Registered & Active in 2026 Championship' : 'Free Entry | Join Anytime'}</div>
++            <div className="text-[11px] sm:text-sm font-bold text-white mt-1 lg:text-[11px]">{registered ? `✅ Registered & Active in ${championshipYear()} Championship` : 'Free Entry | Join Anytime'}</div>
+           </div>
+           <div className="p-2 sm:p-3 rounded-xl border border-slate-800 bg-slate-900/60 flex items-center justify-center gap-2 lg:p-1.5">
+-            <button type="button" onClick={onRegister} disabled={registered} className={`w-full px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-black text-[11px] sm:text-xs uppercase tracking-wider transition flex items-center justify-center gap-1.5 lg:px-2 lg:py-1 ${registered ? 'bg-slate-800 text-slate-500 cursor-default' : 'bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-slate-950'}`}><Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4 lg:w-3 lg:h-3" /> {registered ? 'REGISTERED' : 'JOIN 2026 CHAMPIONSHIP NOW'}</button>
++            <button type="button" onClick={onRegister} disabled={registered} className={`w-full px-3 py-2 sm:px-4 sm:py-2.5 rounded-xl font-black text-[11px] sm:text-xs uppercase tracking-wider transition flex items-center justify-center gap-1.5 lg:px-2 lg:py-1 ${registered ? 'bg-slate-800 text-slate-500 cursor-default' : 'bg-gradient-to-r from-amber-500 to-yellow-400 hover:brightness-110 text-slate-950'}`}><Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4 lg:w-3 lg:h-3" /> {registered ? 'REGISTERED' : `JOIN ${championshipYear()} CHAMPIONSHIP NOW`}</button>
+           </div>
+         </div>
+       </div>
+diff --git a/venom-arena-client/src/components/panels/championships/standings-table.tsx b/venom-arena-client/src/components/panels/championships/standings-table.tsx
+index 306077e6..38a35967 100644
+--- a/venom-arena-client/src/components/panels/championships/standings-table.tsx
++++ b/venom-arena-client/src/components/panels/championships/standings-table.tsx
+@@ -5,6 +5,7 @@ import {
+   CHAMPIONSHIP_PRIZE_TIERS,
+   COUNTRIES,
+   countryFlag,
++  championshipYear,
+   type ChampionshipPrize,
+ } from '@/lib/game-config';
+ import { MicroLabel } from '../_panel-primitives';
+@@ -535,7 +536,7 @@ export function StandingsTable({
+         <div>
+           <div className="flex items-center justify-between mb-3 lg:mb-0.5 flex-wrap gap-2">
+             <h3 className="text-xs sm:text-sm lg:text-[11px] font-bold text-white">
+-              2026 Championship Standings{scopeHeadingSuffix(scope, region, country)}
++              {championshipYear()} Championship Standings{scopeHeadingSuffix(scope, region, country)}
+             </h3>
+             <span className="text-[10px] sm:text-[11px] font-mono text-slate-500">{filteredEntries.length} contender{filteredEntries.length !== 1 ? 's' : ''}</span>
+           </div>
+diff --git a/venom-arena-client/src/components/panels/daily-rewards.tsx b/venom-arena-client/src/components/panels/daily-rewards.tsx
+index 75f6b7d5..f037c09c 100644
+--- a/venom-arena-client/src/components/panels/daily-rewards.tsx
++++ b/venom-arena-client/src/components/panels/daily-rewards.tsx
+@@ -3,7 +3,7 @@
+ import { useCallback, useEffect, useState } from 'react';
+ import { useAuth } from '@/components/providers/auth-provider';
+ import {
+-  SEASONAL_BONUS_DAYS,
++  seasonalBonusFor,
+ } from '@/lib/game-config';
+ import {
+   GlowBlob,
+@@ -48,8 +48,8 @@ function utcTodayStr(): string {
+ }
+ 
+ function seasonalToday() {
+-  const today = utcTodayStr();
+-  return SEASONAL_BONUS_DAYS[today] ?? null;
++  // Year-agnostic lookup — the same holiday repeats every year without code edits.
++  return seasonalBonusFor(utcTodayStr());
+ }
+ 
+ const TABS: { id: ClaimTab; label: string; icon: typeof Gift }[] = [
+diff --git a/venom-arena-client/src/components/panels/leaderboards.tsx b/venom-arena-client/src/components/panels/leaderboards.tsx
+index d01fd12e..07c936c9 100644
+--- a/venom-arena-client/src/components/panels/leaderboards.tsx
++++ b/venom-arena-client/src/components/panels/leaderboards.tsx
+@@ -9,6 +9,7 @@ import {
+   milestoneTierForChips,
+   regionOf,
+   REGIONS,
++  championshipYear,
+   type InspectedPlayer,
+ } from '@/lib/game-config';
+ import { CountryPicker } from '@/components/ui/country-picker';
+@@ -731,7 +732,7 @@ export function Leaderboards({ onToast, onInspectPlayer }: LeaderboardsProps) {
+         <div>
+           <div className="flex items-center gap-1.5 sm:gap-2 lg:gap-1 flex-wrap">
+             <span className="bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[9px] lg:text-[11px] font-mono font-bold px-2 py-0.5 rounded uppercase tracking-widest">
+-              2026 CHAMPIONSHIP SEASON
++              {championshipYear()} CHAMPIONSHIP SEASON
+             </span>
+             <span className="inline-flex items-center gap-1 text-[9px] lg:text-[11px] font-mono text-amber-400 font-bold px-2 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded">
+               <Zap className="w-3 h-3" /> LIVE &middot; 30min updates
+diff --git a/venom-arena-client/src/lib/game-config.ts b/venom-arena-client/src/lib/game-config.ts
+index 328098a2..120f3d60 100644
+--- a/venom-arena-client/src/lib/game-config.ts
++++ b/venom-arena-client/src/lib/game-config.ts
+@@ -396,6 +396,9 @@ export const REGISTERED_TOTAL_CHIPS = REGISTERED_STARTER_CHIPS + EMAIL_VERIFY_BO
+ 
+ // Seasonal bonus days (UTC date strings → multiplier)
+ // In production, this would come from admin/game-config DB. Hardcoded for now.
++// NOTE: keys carry a placeholder year (2026). Consumers MUST go through
++// seasonalBonusFor() below, which matches the same holiday in ANY year —
++// otherwise every bonus silently dies on Jan 1, 2027.
+ export const SEASONAL_BONUS_DAYS: Record<string, { multiplier: number; label: string }> = {
+   '2026-01-01': { multiplier: 2, label: '🎆 New Year Double Rewards!' },
+   '2026-01-26': { multiplier: 2, label: '🇮🇳 Republic Day 2× Bonus!' },
+@@ -405,6 +408,35 @@ export const SEASONAL_BONUS_DAYS: Record<string, { multiplier: number; label: st
+   '2026-12-25': { multiplier: 2, label: '🎄 Christmas 2× Rewards!' },
+ };
+ 
++// ── Year-proof helpers (Jan-1 automation fix — never hardcode a year again) ──
++
++// The championship year follows the IST calendar (the player base's timezone),
++// exactly like the wallet rollover (lib/year-rollover.ts currentIstYear).
++// Compute per request — never cache at module scope (a long-running server
++// would otherwise freeze the year it booted in).
++export function championshipYear(now = Date.now()): number {
++  return new Date(now + 5.5 * 60 * 60 * 1000).getUTCFullYear();
++}
++
++// Normalized 'MM-DD' view of SEASONAL_BONUS_DAYS so the same holiday repeats
++// every year (2027 New Year bonus keeps working without code edits).
++const SEASONAL_BONUS_BY_MONTH_DAY: Record<string, { multiplier: number; label: string }> =
++  Object.fromEntries(
++    Object.entries(SEASONAL_BONUS_DAYS).map(([iso, v]) => [iso.slice(5), v]),
++  );
++
++/** Year-agnostic seasonal bonus lookup. Pass a full ISO date ('YYYY-MM-DD'). */
++export function seasonalBonusFor(isoDate: string): { multiplier: number; label: string } | null {
++  return SEASONAL_BONUS_DAYS[isoDate] ?? SEASONAL_BONUS_BY_MONTH_DAY[isoDate.slice(5)] ?? null;
++}
++
++// Prize titles embed a placeholder year ('👑 2026 WORLD NAAGMONEY CHAMPION').
++// Every code path that shows a title to a player must pass it through this
++// helper so the displayed year always matches the real championship year.
++export function yearizePrizeTitle(title: string, year: number): string {
++  return title.replace(/2026/g, String(year));
++}
++
+ // Level-based reward multiplier (same tiers as challenges)
+ export function levelRewardMultiplier(level: number): number {
+   if (level <= 5) return 1.0;
+diff --git a/venom-arena-client/src/lib/match-result-processor.ts b/venom-arena-client/src/lib/match-result-processor.ts
+index 9efdfc2b..726c0d33 100644
+--- a/venom-arena-client/src/lib/match-result-processor.ts
++++ b/venom-arena-client/src/lib/match-result-processor.ts
+@@ -25,6 +25,7 @@ import {
+   PASS_XP_MULTIPLIER,
+   REFERRAL_REWARD,
+   REFERRAL_MATCH_THRESHOLD,
++  championshipYear,
+ } from '@/lib/game-config';
+ import { utcToday, utcMonday } from '@/lib/date-utils';
+ import { isImpressiveMatch, publishMatchCard } from '@/lib/clips';
+@@ -518,7 +519,10 @@ export async function processMatchResult(
+       // Auto-registration: the row is created on the player's first online match
+       // (no manual registration needed). The 10,000/year cap is respected by the
+       // updateMany WHERE clause (gamesPlayed < 10000).
+-      const currentYear = new Date().getFullYear();
++      // IST championship year (same calendar as the wallet flip / standings /
++      // registration APIs) — the server's local clock must not decide which
++      // championship year a match belongs to.
++      const currentYear = championshipYear();
+       await tx.championshipRegistration.upsert({
+         where: { playerId_year: { playerId: player.id, year: currentYear } },
+         create: { playerId: player.id, year: currentYear, gamesPlayed: 0 },
+diff --git a/venom-arena-client/src/lib/year-rollover.ts b/venom-arena-client/src/lib/year-rollover.ts
+index f3c31f91..805970d7 100644
+--- a/venom-arena-client/src/lib/year-rollover.ts
++++ b/venom-arena-client/src/lib/year-rollover.ts
+@@ -15,6 +15,13 @@
+ // guarantees exactly one process performs the bulk reset even across
+ // restarts — no cron dependency, works after downtime over New Year.
+ import { db } from '@/lib/db';
++import {
++  finalizeChampionshipInTx,
++  rankRegistrations,
++  writeFinalStandingsSnapshot,
++  prizeForRank,
++  type FinalizeRankRow,
++} from '@/lib/championship-finalize';
+ 
+ const ROLLOVER_KEY = 'wallet_reset_year';
+ 
+@@ -50,14 +57,24 @@ export async function ensureYearRollover(): Promise<void> {
+       }
+       const marker = Number(current.value);
+       if (marker >= year) return;
+-      // CAS claim: only one process wins the reset.
++      // CAS claim: only one process wins the year-close.
+       const claimed = await tx.gameConfig.updateMany({
+         where: { key: ROLLOVER_KEY, value: current.value },
+         data: { value: String(year) },
+       });
+       if (claimed.count !== 1) return;
+-      await tx.player.updateMany({ data: { bankedChips: 0 } });
+-      console.info(`[year-rollover] Wallets reset to 0 for ${year} (Jan 1 IST championship reset).`);
++      // ONE PROTECTED STEP — snapshot -> crown -> reset -> pay -> archive:
++      //   1. Rank the finished year's championship from PRE-reset chips and
++      //      write a permanent final-standings snapshot (GameConfig).
++      //   2. Zero every wallet (the New Year reset).
++      //   3. Pay the top-100 prizes into the FRESH wallets + induct the Hall
++      //      of Fame + write the archive (payoutsProcessed=true gate).
++      // Everything here is one transaction: if any step fails, ALL of it rolls
++      // back (including the marker above) and the next request retries safely.
++      const outcome = await autoFinalizeAndReset(tx, year);
++      console.info(
++        `[year-rollover] Year ${year} IST close: ${JSON.stringify(outcome)}`,
++      );
+     });
+   } catch (e) {
+     // Never block auth on rollover problems. The memoized year advanced, but
+@@ -67,6 +84,121 @@ export async function ensureYearRollover(): Promise<void> {
+   }
+ }
+ 
++/**
++ * The automatic Jan 1 IST close. MUST run inside the caller's transaction.
++ *
++ * Order matters and is the whole point of this function:
++ *   snapshot -> rank (PRE-reset chips) -> zero wallets -> pay -> induct -> archive
++ *
++ * Old trap this replaces: the manual finalize tool ranked by live chips, so
++ * paying before the reset got prizes wiped by the reset, and paying after the
++ * reset picked winners from zeroed wallets. Neither is possible anymore:
++ * winners are always computed from year-end (pre-reset) chips, and prizes are
++ * always paid into the fresh (post-reset) wallets.
++ */
++async function autoFinalizeAndReset(tx: Parameters<Parameters<typeof db.$transaction>[0]>[0], newYear: number) {
++  const prevYear = newYear - 1;
++
++  // 1) Rank the finished year from PRE-reset chips (banned excluded — same
++  //    policy as the standings API). This list is the source of truth for
++  //    both the snapshot and the payouts.
++  const regs = await tx.championshipRegistration.findMany({
++    where: { year: prevYear, isActive: true },
++    include: { player: { select: {
++      id: true, userTag: true, name: true, country: true, bankedChips: true,
++      level: true, clanTag: true, createdAt: true, banned: true,
++    }}},
++  });
++  const ranked = rankRegistrations(regs
++    .filter((r) => !r.player.banned)
++    .map((r): FinalizeRankRow => ({
++      playerId: r.player.id,
++      userTag: r.player.userTag,
++      name: r.player.name,
++      country: r.player.country,
++      bankedChips: r.player.bankedChips,
++      level: r.player.level,
++      clanTag: r.player.clanTag || '',
++      createdAt: r.player.createdAt.getTime(),
++      gamesPlayed: r.gamesPlayed,
++    })));
++
++  // 2) Permanent year-end snapshot BEFORE any zeroing (survives the reset;
++  //    auditable even if payouts were already handled manually).
++  const snapshotted = await writeFinalStandingsSnapshot(tx, prevYear, 'auto-rollover', ranked);
++
++  // 3) The New Year reset — zero every wallet.
++  await tx.player.updateMany({ data: { bankedChips: 0 } });
++
++  // 4) Crown + pay + induct + archive, using the PRE-reset rankings.
++  //    Prizes are paid into the fresh wallets, so winners start the year
++  //    holding exactly their prize chips.
++  if (ranked.length === 0) {
++    // Nobody registered for the finished year — reset still happens, there is
++    // simply no championship to crown.
++    return {
++      newYear, prevYear, status: 'no_registrations' as const,
++      participants: 0, winnersPaid: 0, inducted: 0, snapshotRows: 0,
++      winner: null as null | { tag: string; name: string },
++    };
++  }
++  const outcome = await finalizeChampionshipInTx(tx, prevYear, { preRanked: ranked });
++
++  if (outcome.status === 'already_processed') {
++    // Admin already ran the manual finalize BEFORE the flip (archive says
++    // payoutsProcessed=true) — so the prizes were paid into pre-reset wallets
++    // and step 3 just zeroed them. Rescue: re-credit the prize chips from the
++    // canonical Hall of Fame entries so winners keep their prizes. Runs inside
++    // the same once-per-year CAS transaction, so it can never double-pay.
++    const rescued = await rescuePrizesAfterReset(tx, prevYear);
++    return {
++      newYear, prevYear, status: 'already_processed_prizes_rescued' as const,
++      participants: outcome.totalParticipants, winnersPaid: rescued,
++      inducted: 0, snapshotRows: snapshotted,
++      winner: null as null | { tag: string; name: string },
++    };
++  }
++
++  return {
++    newYear, prevYear, status: outcome.status,
++    participants: outcome.totalParticipants,
++    winnersPaid: outcome.winnersPaid,
++    inducted: outcome.inducted,
++    snapshotRows: snapshotted,
++    winner: outcome.winner ? { tag: outcome.winner.tag, name: outcome.winner.name } : null,
++  };
++}
++
++/**
++ * Re-credit championship prizes for `year` AFTER a wallet reset, using the
++ * canonical Hall of Fame entries (playerId + rank) written by finalization.
++ * Only safe inside the once-per-year rollover transaction (no independent
++ * idempotency — the CAS marker above is the gate).
++ */
++async function rescuePrizesAfterReset(tx: Parameters<Parameters<typeof db.$transaction>[0]>[0], year: number): Promise<number> {
++  const hofRows = await tx.hallOfFameEntry.findMany({
++    where: { inductionType: 'championship', championshipYear: year, championshipRank: { not: null } },
++    select: { playerId: true, championshipRank: true },
++  });
++  const byReward = new Map<number, string[]>();
++  for (const h of hofRows) {
++    const prize = prizeForRank(h.championshipRank!);
++    if (!prize) continue;
++    const ids = byReward.get(prize.chipsReward) ?? [];
++    ids.push(h.playerId);
++    byReward.set(prize.chipsReward, ids);
++  }
++  let rescued = 0;
++  for (const [reward, ids] of byReward) {
++    const res = await tx.player.updateMany({
++      where: { id: { in: ids } },
++      data: { bankedChips: { increment: reward }, totalEarned: { increment: reward } },
++    });
++    rescued += res.count;
++  }
++  return rescued;
++}
++
+ export async function walletResetStatus(): Promise<{ lastResetYear: number; currentIstYear: number; resetDue: boolean }> {
+   const row = await db.gameConfig.findUnique({ where: { key: ROLLOVER_KEY } });
+   const last = row ? Number(row.value) : 0;
+@@ -74,7 +206,12 @@ export async function walletResetStatus(): Promise<{ lastResetYear: number; curr
+   return { lastResetYear: last, currentIstYear: cur, resetDue: last < cur };
+ }
+ 
+-/** Admin-forced immediate reset (same semantics as the Jan 1 rollover). */
++/**
++ * Admin-forced immediate reset (same semantics as the Jan 1 rollover).
++ * WARNING: this zeroes wallets WITHOUT crowning/paying the championship —
++ * the Jan 1 automatic close (or the manual finalize tool BEFORE running
++ * this) is the only way to pay out a finished year safely.
++ */
+ export async function forceWalletReset(): Promise<number> {
+   const res = await db.player.updateMany({ data: { bankedChips: 0 } });
+   return res.count;

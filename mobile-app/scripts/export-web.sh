@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# ============================================================================
+# export-web.sh — build the web preview export into the sandbox dashboard
+# ============================================================================
+# Exports the Expo web bundle into /home/z/my-project/public/native-preview
+# and restores the self-hosted CanvasKit wasm (expo export wipes the output
+# directory; the app's index.ts loads it from /native-preview/canvaskit/).
+#
+# Usage: bash scripts/export-web.sh
+# ============================================================================
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-/home/z/my-project/public/native-preview}"
+
+cd "$ROOT"
+bunx expo export --platform web --output-dir "$OUT"
+
+# Security playbook Layer 5: never ship JS source maps to the public preview.
+find "$OUT" -name "*.map" -type f -delete 2>/dev/null || true
+
+# OAuth relay page — the ~4KB consent-popup return target (see the file's
+# header): the popup no longer downloads the whole bundle just to relay the
+# one-time exchange code. expo export copies public/ on newer CLIs, but the
+# copy here is explicit so the page can never silently go missing.
+if [ -f "$ROOT/public/oauth-relay.html" ]; then
+  cp "$ROOT/public/oauth-relay.html" "$OUT/oauth-relay.html"
+  echo "  oauth-relay: shipped ($OUT/oauth-relay.html)"
+fi
+
+# CanvasKit — the FULL variant RN Skia 2.14 expects (canvaskit-wasm 0.41.0).
+mkdir -p "$OUT/canvaskit"
+cp "$ROOT/node_modules/canvaskit-wasm/bin/full/canvaskit.wasm" "$OUT/canvaskit/canvaskit.wasm"
+cp "$ROOT/node_modules/canvaskit-wasm/bin/full/canvaskit.js" "$OUT/canvaskit/canvaskit.js"
+
+# Google-font TTFs — expo export REFERENCES node_modules fonts by hashed URL
+# (assets/node_modules/@expo-google-fonts/.../<File>.<md5>.ttf) but never emits
+# them, so every weight 404s and RN-web text falls back to the system face.
+# Metro's URL hash is the plain md5 of the source file, so the exact expected
+# path is reconstructable: copy each referenced font from node_modules.
+echo "  fonts: restoring @expo-google-fonts TTFs referenced by the bundle…"
+BUNDLE="$(ls "$OUT"/_expo/static/js/web/index-*.js | head -1)"
+grep -o 'assets/node_modules/@expo-google-fonts/[^"]*\.ttf' "$BUNDLE" | sort -u | while read -r rel; do
+  src="$ROOT/${rel#assets/}"                     # strip the assets/ URL prefix
+  src="${src%%.*}.ttf"                           # strip .<md5>.ttf → real filename
+  if [ -f "$src" ]; then
+    mkdir -p "$OUT/$(dirname "$rel")"
+    cp "$src" "$OUT/$rel"
+  else
+    echo "    WARN missing: $src"
+  fi
+done
+echo "    copied: $(find "$OUT/assets/node_modules" -name '*.ttf' 2>/dev/null | wc -l) TTFs"
+
+# Website favicon — expo export regenerates it from assets/favicon.png;
+# the web's exact /favicon.ico (md5 62e928cb98ec2f8e7ad54985b8db73ba) wins.
+WEBSITE_FAVICON="$ROOT/website-source/venom-arena-client/public/favicon.ico"
+if [ -f "$WEBSITE_FAVICON" ]; then
+  cp "$WEBSITE_FAVICON" "$OUT/favicon.ico"
+  echo "  favicon: restored from the website source mirror"
+fi
+
+echo "Export complete: $OUT"
+echo "  bundle: $(ls "$OUT"/_expo/static/js/web/ | head -1)"
+echo "  canvaskit: $(du -h "$OUT/canvaskit/canvaskit.wasm" | cut -f1)"

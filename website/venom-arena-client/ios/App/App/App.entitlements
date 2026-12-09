@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Sign in with Apple capability. Required by the @capacitor-community/apple-sign-in
+       plugin (src/lib/apple-sign-in.ts) so the native ASAuthorizationAppleIDRequest
+       sheet works on iOS. Without this entitlement the native call silently fails
+       and Apple App Review rejects under Guideline 4.8 (Sign in with Apple must
+       work if the app offers third-party sign-in).
+
+       OPERATOR STEP (cannot be done in code): also enable "Sign in with Apple"
+       in the Apple Developer Portal → Certificates, Identifiers & Profiles →
+       the App ID (com.naagmoney.game) → Capabilities → Sign in with Apple.
+       This is a website action; Xcode reads the entitlement file + the Portal
+       capability together at build time. -->
+  <key>com.apple.developer.applesignin</key>
+  <array>
+    <string>Default</string>
+  </array>
+</dict>
+</plist>

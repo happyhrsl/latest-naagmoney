@@ -1,0 +1,57 @@
+# Production note: this manifest is a single-node, cluster-internal Redis coordination backend.
+# It is NOT an HA Redis deployment and has no authentication/TLS. For production,
+# replace it with managed/HA Redis (or add equivalent auth, TLS, persistence and
+# failover) before claiming fleet coordination survives Redis/node failure.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-fleet
+  namespace: naagmoney
+spec:
+  serviceName: redis-fleet
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-fleet
+  template:
+    metadata:
+      labels:
+        app: redis-fleet
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["redis-server", "--save", "60", "1", "--loglevel", "notice"]
+          ports:
+            - containerPort: 6379
+              name: redis
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-fleet
+  namespace: naagmoney
+spec:
+  ports:
+    - port: 6379
+      targetPort: 6379
+      name: redis
+  selector:
+    app: redis-fleet

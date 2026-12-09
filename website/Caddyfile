@@ -1,0 +1,42 @@
+:81 {
+	# Only expose the three game-server ports declared by the fleet compose
+	# configuration. Never proxy an arbitrary port supplied by the request.
+	@game_server_1 query XTransformPort=3001
+	handle @game_server_1 {
+		reverse_proxy localhost:3001 {
+			header_up Host {host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@game_server_2 query XTransformPort=3002
+	handle @game_server_2 {
+		reverse_proxy localhost:3002 {
+			header_up Host {host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@game_server_3 query XTransformPort=3003
+	handle @game_server_3 {
+		reverse_proxy localhost:3003 {
+			header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		reverse_proxy localhost:3000 {
+		header_up Host {host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}
+}

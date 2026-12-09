@@ -1,0 +1,80 @@
+// ============================================================================
+// Path arc-distance sampler — exact world position at N px of arc from head
+// ============================================================================
+// T52 BOOST-DROP / CORPSE-SCATTER FIX (user report: "when I boost, the food
+// does not drop right after the tail — it drops far from the tail, and the
+// bigger the snake, the farther the drop"; identical online and offline).
+//
+// ROOT CAUSE of the old behaviour: both moveSnake copies (game-server/index.ts
+// and snake/engine.ts — kept in lockstep) indexed the drop position as a
+// FRACTION OF PATH POINT COUNT (`0.8 × path.length`). The path buffer stores
+// ONE POINT PER SERVER TICK, so under boost each point spans BOOST_SPEED (4px)
+// of arc instead of BASE_SPEED (2px). The 0.8-index therefore sat far beyond
+// the VISUAL tail, whose true arc distance is bodyLen × SEGMENT_SPACING of
+// real pixel travel (the renderer and collision.ts getVisualTailIdx both walk
+// actual pixel distance). Overshoot ≈ 4.8 × bodyLen px — it scales with body
+// length, exactly matching "bigger snake → farther drop". The same index-based
+// spread in killSnake scattered corpse orbs along the boost-stretched buffer,
+// drawing a dotted loot line beyond the tail (and behind boosting killers in
+// the elimination screen — the "line extension from the tail" report).
+//
+// This module walks REAL pixel distance along the polyline (renderer-
+// equivalent), so "the tail" is always the actual visual tail regardless of
+// boost state or buffer slack.
+
+interface ArcPoint { x: number; y: number }
+
+// Single-threaded scratch return — consume before the next call.
+const _arcPoint: ArcPoint = { x: 0, y: 0 };
+
+/**
+ * Position at `targetArc` world-px of travel from the path head (index 0),
+ * interpolated along the polyline. Clamps to the oldest path point when the
+ * buffer is shorter than the requested arc (young snakes / short buffers).
+ */
+export function pathPointAtArc(
+  path: { getX: (i: number) => number; getY: (i: number) => number; length: number },
+  targetArc: number,
+): ArcPoint {
+  const n = path.length;
+  if (n < 2 || targetArc <= 0) {
+    _arcPoint.x = path.getX(0);
+    _arcPoint.y = path.getY(0);
+    return _arcPoint;
+  }
+  let acc = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const ax = path.getX(i);
+    const ay = path.getY(i);
+    const bx = path.getX(i + 1);
+    const by = path.getY(i + 1);
+    const segLen = Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+    if (acc + segLen >= targetArc && segLen > 0.0001) {
+      const t = (targetArc - acc) / segLen;
+      _arcPoint.x = ax + (bx - ax) * t;
+      _arcPoint.y = ay + (by - ay) * t;
+      return _arcPoint;
+    }
+    acc += segLen;
+  }
+  _arcPoint.x = path.getX(n - 1);
+  _arcPoint.y = path.getY(n - 1);
+  return _arcPoint;
+}
+
+/**
+ * Total arc length (world px) of the path from head to oldest point.
+ * Diagnostic helper — not used in the hot path.
+ */
+function pathTotalArc(
+  path: { getX: (i: number) => number; getY: (i: number) => number; length: number },
+): number {
+  const n = path.length;
+  let acc = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const dx = path.getX(i + 1) - path.getX(i);
+    const dy = path.getY(i + 1) - path.getY(i);
+    acc += Math.sqrt(dx * dx + dy * dy);
+  }
+  return acc;
+}

@@ -1,0 +1,16 @@
+{
+  "slots": [
+    {
+      "region": "asia",
+      "regionSlug": "asia",
+      "slot": "1",
+      "publicHost": "in.game.naagmoney.com"
+    },
+    {
+      "region": "asia",
+      "regionSlug": "asia",
+      "slot": "2",
+      "publicHost": "in-game-2.naagmoney.com"
+    }
+  ]
+}

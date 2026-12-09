@@ -1,0 +1,14 @@
+node_modules/
+.next/
+upload/
+tool-results/
+.env
+next-env.d.ts
+dev.log
+download/
+start-arena-dev.sh
+mini-services/
+db/postgres-data/
+venom-arena-main/db/
+agent-ctx/
+.env.production

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<!--
+  NaagMoney — Capacitor offline fallback (P1-APPLE-43-47, Part A).
+
+  This file is bundled into the native app via Capacitor `webDir: 'public'`
+  and is shown when the live server.url is unreachable (network down, VPS
+  outage, DNS failure). It is ALSO the service-worker fallback for any
+  navigation that fails on the web build (see public/sw.js → /offline
+  precache + navigation fallback chain).
+
+  Apple App Store guidelines 4.3 (Spam) + 4.7 (HTML5 games) reject apps
+  that are "website wrappers" with no standalone value. This page gives
+  the app a meaningful offline surface: full NaagMoney branding, a
+  short game description, and a how-to-play preview so the app does
+  SOMETHING useful even with no connectivity. Online gameplay still
+  requires a live matchmaking server (real-time PvP can't run offline),
+  but the app is never a blank shell.
+
+  All assets are inline (no external CSS/JS/images) so this renders
+  identically from device storage, service-worker cache, or the live
+  server. The snake mark is an inline SVG; the rest is pure CSS.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="NaagMoney" />
+  <title>NaagMoney — Offline</title>
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    html, body {
+      min-height: 100%;
+      background-color: #0a0a0f;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+                   Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      min-height: 100dvh;
+      padding: 24px 16px 32px;
+      text-align: center;
+      background:
+        radial-gradient(1100px 540px at 50% -8%, rgba(16,185,129,0.10), transparent 60%),
+        radial-gradient(900px 600px at 50% 110%, rgba(212,175,55,0.07), transparent 60%),
+        #0a0a0f;
+      /* Respect iOS safe-area insets (notch / home indicator). */
+      padding-top: max(24px, env(safe-area-inset-top));
+      padding-bottom: max(32px, env(safe-area-inset-bottom));
+      padding-left: max(16px, env(safe-area-inset-left));
+      padding-right: max(16px, env(safe-area-inset-right));
+    }
+
+    /* ───────────────────────── Hero / brand card ───────────────────────── */
+    .hero {
+      width: 100%;
+      max-width: 720px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      animation: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    }
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(14px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Snake mark — inline so it never 404s in the bundle. */
+    .mark {
+      width: 72px;
+      height: 72px;
+      border-radius: 22px;
+      background: linear-gradient(140deg, rgba(16,185,129,0.18), rgba(212,175,55,0.08));
+      border: 1px solid rgba(16,185,129,0.35);
+      box-shadow: 0 0 22px rgba(16,185,129,0.22), inset 0 0 18px rgba(16,185,129,0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mark svg {
+      width: 40px;
+      height: 40px;
+      stroke: #10b981;
+      fill: none;
+    }
+
+    .wordmark {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .wordmark .title {
+      font-size: clamp(24px, 6vw, 30px);
+      font-weight: 900;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: linear-gradient(120deg, #fde68a 0%, #d4af37 38%, #10b981 78%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .wordmark .subtitle {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.34em;
+      text-transform: uppercase;
+      color: #94a3b8;
+    }
+
+    /* Status pill */
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      background: rgba(239, 68, 68, 0.10);
+      border: 1px solid rgba(239, 68, 68, 0.32);
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #f87171;
+    }
+    .status .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ef4444;
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%      { opacity: 0.45; transform: scale(0.78); }
+    }
+
+    .headline {
+      font-size: clamp(15px, 4vw, 18px);
+      font-weight: 700;
+      color: #f8fafc;
+      max-width: 460px;
+      line-height: 1.35;
+    }
+
+    /* ───────────────────────── Retry button ───────────────────────── */
+    .retry-btn {
+      -webkit-appearance: none;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      max-width: 360px;
+      padding: 14px 20px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #ffffff;
+      border: none;
+      border-radius: 14px;
+      font-size: 14px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      cursor: pointer;
+      box-shadow: 0 8px 22px rgba(16,185,129,0.30), inset 0 1px 0 rgba(255,255,255,0.15);
+      transition: transform 0.12s ease, filter 0.18s ease, background 0.18s ease;
+    }
+    .retry-btn:active { transform: scale(0.97); filter: brightness(0.95); }
+    .retry-btn:disabled { opacity: 0.7; cursor: progress; }
+    .retry-btn svg { width: 16px; height: 16px; }
+
+    /* ───────────────────────── Two-up info grid ───────────────────────── */
+    .grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-top: 6px;
+    }
+    @media (min-width: 540px) {
+      .grid { grid-template-columns: 1fr 1fr; }
+    }
+
+    .card {
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(51, 65, 85, 0.55);
+      border-radius: 14px;
+      padding: 16px 16px 14px;
+      text-align: left;
+    }
+    .card .h {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #d4af37; /* gold */
+      margin-bottom: 10px;
+    }
+    .card .h .ic {
+      width: 18px; height: 18px; stroke: #d4af37; fill: none; flex: 0 0 18px;
+    }
+    .card.green .h { color: #34d399; }
+    .card.green .h .ic { stroke: #34d399; }
+
+    .card p, .card li {
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #cbd5e1;
+    }
+    .card p + p, .card ul + p { margin-top: 6px; }
+    .card .lead {
+      font-size: 13px;
+      color: #e2e8f0;
+      font-weight: 500;
+    }
+
+    .card ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .card li {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    .card li::before {
+      content: "▸";
+      color: #10b981;
+      font-size: 11px;
+      line-height: 1.55;
+      flex: 0 0 auto;
+      transform: translateY(1px);
+    }
+    .card li b {
+      color: #fde68a;
+      font-weight: 700;
+    }
+
+    /* ───────────────────────── Footer ───────────────────────── */
+    .footer {
+      margin-top: 18px;
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.5;
+      max-width: 520px;
+    }
+    .footer .safe {
+      color: #94a3b8;
+    }
+    .footer a {
+      color: #6ee7b7;
+      text-decoration: none;
+      border-bottom: 1px dotted rgba(110, 231, 183, 0.45);
+    }
+
+    /* Subtle bottom glow line — pure decoration, no asset. */
+    .edge {
+      width: 60%;
+      max-width: 360px;
+      height: 1px;
+      margin: 16px auto 0;
+      background: linear-gradient(90deg, transparent, rgba(16,185,129,0.45), transparent);
+    }
+  </style>
+</head>
+<body>
+  <div class="hero">
+
+    <!-- Snake mark (inline SVG, no external asset) -->
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 9c0-2 1.8-3 4-3 2.2 0 4 1.2 4 3s-1.8 3-4 3h-2c-2 0-3 1-3 2.6 0 1.7 1.5 2.8 3.5 2.8h10"></path>
+        <circle cx="6.4" cy="7.2" r="0.8" fill="#10b981" stroke="none"></circle>
+        <path d="M14.5 14.5c2 0 4-0.6 5.5-2.2"></path>
+      </svg>
+    </div>
+
+    <div class="wordmark">
+      <div class="title">NaagMoney</div>
+      <div class="subtitle">Championship Multiplayer</div>
+    </div>
+
+    <div class="status" role="status" aria-live="polite">
+      <span class="dot" aria-hidden="true"></span>
+      You&rsquo;re offline &middot; Reconnect to continue
+    </div>
+
+    <p class="headline">
+      Live matchmaking needs an active connection. Your banked chips are safe
+      &mdash; reconnect to slide back into the arena.
+    </p>
+
+    <button class="retry-btn" id="retry" type="button" onclick="retryConnection()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12a9 9 0 1 1-3-6.7"></path>
+        <path d="M21 4v5h-5"></path>
+      </svg>
+      <span id="retry-label">Retry Connection</span>
+    </button>
+
+    <!-- Two-up: what the game is + how to play (gives the app standalone
+         value offline — directly addresses Apple 4.3 / 4.7). -->
+    <div class="grid">
+
+      <!-- What is NaagMoney -->
+      <section class="card green">
+        <div class="h">
+          <svg class="ic" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 17l5-5-3-3 5-5"></path>
+            <path d="M21 7l-5 5 3 3-5 5"></path>
+            <circle cx="9" cy="9" r="1"></circle>
+          </svg>
+          What is NaagMoney?
+        </div>
+        <p class="lead">A real-time multiplayer snake battle arena &mdash; classic .io-style PvP with championships, cosmetics, and a season pass.</p>
+        <p style="margin-top:8px;">
+          Pick a tier, <b style="color:#fde68a">buy in</b> with chips, harvest food orbs and the
+          star-chips dropped by fallen snakes, and <b style="color:#fde68a">extract</b> to bank
+          your haul before someone cuts you off. 30 arena tiers scale the stakes from
+          10 chips to a billion. Every online arena runs 500 live snakes &mdash; real
+          players slot in on top of AI that respawns to keep the floor full.
+        </p>
+      </section>
+
+      <!-- How to play (rules preview) -->
+      <section class="card">
+        <div class="h">
+          <svg class="ic" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 8h12M6 12h8M6 16h10"></path>
+            <path d="M4 4h16v16H4z"></path>
+          </svg>
+          How to Play (preview)
+        </div>
+        <ul>
+          <li><b>Steer:</b> move the cursor / drag the joystick (mobile) / WASD or arrows.</li>
+          <li><b>Boost:</b> hold the on-screen button, a second finger, Space, or left-click. Costs mass.</li>
+          <li><b>Extract:</b> hold the EXTRACT button or E / right-click for 3s. Steer and the ring resets.</li>
+          <li><b>Objective:</b> grow long, collect star-chips, and bank before a bigger snake cuts you off.</li>
+          <li><b>Boundary:</b> the circular map edge is lethal &mdash; boosting into it kills instantly.</li>
+        </ul>
+        <p style="margin-top:8px;color:#64748b;font-size:11px;">
+          Full rules are available in the in-game Rules panel once you&rsquo;re online.
+        </p>
+      </section>
+
+    </div>
+
+    <div class="edge" aria-hidden="true"></div>
+
+    <p class="footer">
+      <span class="safe">Banked chips and championship progress are stored server-side and are unaffected by this outage.</span><br />
+      Need help? <a href="mailto:support@naagmoney.com">support@naagmoney.com</a>
+    </p>
+
+  </div>
+
+  <script>
+    // Retry: optimistically re-check the live origin and reload if reachable.
+    // Falls back to a hard reload so the next attempt at the live URL fires.
+    (function () {
+      var btn = document.getElementById('retry');
+      var label = document.getElementById('retry-label');
+      var timer = null;
+
+      function setBusy(busy) {
+        btn.disabled = busy;
+        label.textContent = busy ? 'Reconnecting…' : 'Retry Connection';
+      }
+
+      window.retryConnection = function () {
+        if (btn.disabled) return;
+        setBusy(true);
+        try {
+          // Kick a HEAD against the live origin. On success → reload.
+          // On any error/timeout → reload anyway so the WebView re-attempts
+          // server.url (Capacitor will fall back to this page again if still
+          // unreachable; we never silently strand the user).
+          fetch('/', { method: 'HEAD', cache: 'no-store', mode: 'no-cors' })
+            .catch(function () { /* network may still be down; reload anyway */ })
+            .finally(function () {
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(function () { window.location.reload(); }, 250);
+            });
+        } catch (_) {
+          window.location.reload();
+        }
+      };
+
+      // The browser fires 'online' when the device regains connectivity.
+      // Capacitor WebView on iOS/Android also surfaces this event, so this
+      // works inside the native shell too.
+      window.addEventListener('online', function () {
+        if (!btn.disabled) window.retryConnection();
+      });
+    })();
+  </script>
+</body>
+</html>

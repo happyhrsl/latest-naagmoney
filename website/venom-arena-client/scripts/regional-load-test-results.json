@@ -1,0 +1,99 @@
+{
+  "timestamp": "2026-10-04T09:22:24.136Z",
+  "targetArena": "tier-1:SA",
+  "regionalModel": {
+    "regionsCount": 8,
+    "tiersCount": 30,
+    "totalArenas": 240,
+    "capacityPerArena": 500,
+    "fleetCapacity": 120000
+  },
+  "evictionVerification": {
+    "initialBots": 500,
+    "realPlayersJoined": 500,
+    "botsEvicted": 500,
+    "remainingBots": 0,
+    "evictionRatio": "1:1",
+    "passed": true
+  },
+  "player501BoundaryTest": {
+    "rejected": true,
+    "rejectReason": "Arena is full",
+    "passed": true
+  },
+  "milestones": [
+    {
+      "milestone": 1,
+      "realPlayers": 50,
+      "expectedBots": 450,
+      "evictedBots": 50,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 31.9,
+      "snapshotRateHz": 31.3
+    },
+    {
+      "milestone": 100,
+      "realPlayers": 100,
+      "expectedBots": 400,
+      "evictedBots": 100,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 77.9,
+      "snapshotRateHz": 12.8
+    },
+    {
+      "milestone": 200,
+      "realPlayers": 200,
+      "expectedBots": 300,
+      "evictedBots": 200,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 227.5,
+      "snapshotRateHz": 4.4
+    },
+    {
+      "milestone": 300,
+      "realPlayers": 300,
+      "expectedBots": 200,
+      "evictedBots": 300,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 614.5,
+      "snapshotRateHz": 1.6
+    },
+    {
+      "milestone": 400,
+      "realPlayers": 400,
+      "expectedBots": 100,
+      "evictedBots": 400,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 539,
+      "snapshotRateHz": 1.9
+    },
+    {
+      "milestone": 450,
+      "realPlayers": 450,
+      "expectedBots": 50,
+      "evictedBots": 450,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 579.7,
+      "snapshotRateHz": 1.7
+    },
+    {
+      "milestone": 500,
+      "realPlayers": 500,
+      "expectedBots": 0,
+      "evictedBots": 500,
+      "totalPopulation": 500,
+      "avgSnapshotIntervalMs": 555.6,
+      "snapshotRateHz": 1.8
+    }
+  ],
+  "steadyStateMetrics": {
+    "durationSec": 10.002,
+    "activeClients": 500,
+    "snapsPerSec": 837,
+    "throughputMBs": 1.82,
+    "latencyP50": 38.2,
+    "latencyP90": 3200.8,
+    "latencyP95": 3330.7,
+    "latencyP99": 3742
+  }
+}

@@ -1,0 +1,140 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+!.env.example
+
+# secrets & local data — NEVER track (audit 8-d fix A8/X13)
+auth.json
+auth-state.json
+db/custom.db
+db/postgres-data/
+postgres-data/
+db/*.db
+*.zip
+*.jks
+*.keystore
+
+# vercel
+.vercel
+
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+local-*
+.claude
+.z-ai-config
+*.log
+dev.log
+dev.out.log
+test
+prompt
+
+server.log
+# Game server runtime files
+mini-services/game-server.log
+mini-services/game-server.pid
+
+# Test/debug screenshots & uploads (never commit)
+/tool-results/
+/upload/
+*.png
+# PWA icon set IS a shipped static asset (T4-M2) — exempt from *.png ban
+!public/icons/*.png
+!public/apple-touch-icon.png
+!public/landing/*.png
+!public/brand/*.png
+!android/app/src/main/res/**/*.png
+
+# Database (runtime data — never commit)
+db/*.db
+next-dev.pid
+
+# T5 zero-downtime prod verification build output
+/.next-prod-build/
+server-prod.log
+
+# Capacitor android platform — build outputs & machine-specific files (T5)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+prisma/*.db
+
+# Audit LAUNCH-03 — dev junk that leaked into the public repo. These are
+# sandbox/AI-session artifacts, NOT part of the shipped product.
+worklog.md
+agent-ctx/
+chats/
+download/
+examples/
+.zscripts/
+skills/
+*.pid
+--timeout
+r7.py
+fix-bom.c
+fix-bom.py
+# Sandbox-only supervisors (hardcode /home/z/my-project) — keep locally but
+# never commit. Real deploys use systemd/pm2 (see scripts/deploy/).
+server-supervisor.py
+game-supervisor.py
+supervise.sh
+supervisor.log
+game-supervisor.log
+game-supervisor.pid
+dev-supervisor.pid
+# Sandbox-only dev shell scripts
+daemonize.sh
+keep-dev-alive.sh
+push-to-github.sh
+session-start.sh
+session-end-push.sh
+serverctl.sh
+start-dev.sh
+run-dev.sh
+run-next.sh
+dev-supervisor.py
+next-supervisor.py
+services-supervisor.py
+
+# Playwright test artifacts
+test-results/
+backups/
+*.bak
+*.bak2
+*.bak3

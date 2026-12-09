@@ -1,0 +1,99 @@
+# ============================================================================
+# Build Android APK — automatic, no local tools needed
+# ============================================================================
+# Every push to `main` builds a signed (debug-key) release APK and uploads it
+# as a workflow artifact. You can also trigger it manually:
+#   GitHub repo → Actions → "Build Android APK" → Run workflow
+#
+# Download the APK:
+#   Repo → Actions → click the latest green run → Artifacts → NaagMoney-APK
+#
+# The APK is signed with the generated debug keystore, which is exactly what
+# you want for direct installation on your phone (no Play Store needed).
+
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  apk:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # GitHub runners already ship the Android SDK; we only need to accept
+      # licenses so Gradle can auto-download any missing platform/build-tools.
+      # (android-actions/setup-android@v3 currently fails: it tries to install
+      # the retired 'tools' package and exits 1 before the build starts.)
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install JavaScript dependencies
+        run: npm install --no-audit --no-fund
+
+      # The CMake/NDK/prefab phase consumes a lot of disk. GitHub runners have
+      # ~14GB free which is borderline; this frees ~8GB of unused preinstalled
+      # software and prints disk levels as evidence.
+      - name: Free runner disk space
+        run: |
+          echo "=== disk BEFORE cleanup:"
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -af > /dev/null 2>&1 || true
+          echo "=== disk AFTER cleanup:"
+          df -h / | tail -1
+
+      - name: Generate native Android project (expo prebuild)
+        run: npx expo prebuild -p android --no-install
+
+      - name: Inject native crash reporter into generated MainApplication
+        run: python3 scripts-ci/inject-crash-handler.py
+
+      - name: Apply committed signing key (stable identity across builds)
+        run: cp android-debug.keystore android/app/debug.keystore
+
+      - name: Build release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          # Two crash mitigations for the runner dying mid CMake/prefab phase:
+          # 1) gradle output goes to a file, only the tail is streamed back
+          #    (log-firehose can crash the runner agent)
+          # 2) memory + worker caps (RAM pressure can trigger the OOM killer)
+          set -o pipefail
+          ./gradlew -q assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC" \
+            -Dorg.gradle.workers.max=2 \
+            --no-daemon --stacktrace > /tmp/gradle.log 2>&1
+          CODE=$?
+          echo "=== gradle exit code: $CODE ==="
+          tail -300 /tmp/gradle.log
+          echo "=== disk after build:"
+          df -h / | tail -1
+          exit $CODE
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NaagMoney-APK-${{ github.run_number }}
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30

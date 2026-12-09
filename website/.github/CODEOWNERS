@@ -1,0 +1,22 @@
+# CODEOWNERS — who must review changes to specific directories.
+# Format: <path> <GitHub username(s)>
+
+# Default: the project owner reviews everything
+* @happyhrsl
+
+# Game server (core game logic) — owner only
+/naagmoney-main/mini-services/game-server/ @happyhrsl
+
+# Database schema — owner only
+/naagmoney-main/prisma/ @happyhrsl
+
+# Auth + security — owner only
+/naagmoney-main/src/lib/auth.ts @happyhrsl
+/naagmoney-main/src/app/api/auth/ @happyhrsl
+/naagmoney-main/src/app/api/store/ @happyhrsl
+
+# Payment + ads — owner only
+/naagmoney-main/src/app/api/ads/ @happyhrsl
+
+# Config — owner only
+/naagmoney-main/src/lib/game-config.ts @happyhrsl

@@ -1,0 +1,868 @@
+{
+  "timestamp": "2026-10-06T08:23:14.039Z",
+  "environment": {
+    "cpu": "Intel(R) Core(TM) i5-8365U CPU @ 1.60GHz (8 logical cores)",
+    "ram": "7.72 GB Total RAM",
+    "os": "Windows_NT 10.0.26200 x64",
+    "runtime": "Bun 1.3.14"
+  },
+  "rampResults": [
+    {
+      "targetCcu": 100,
+      "actualConnected": 100,
+      "successfulJoins": 100,
+      "activeArenas": 12,
+      "hibernatingArenas": 0,
+      "totalActiveBots": 5900,
+      "realPlayersPerArenaAvg": 8.3,
+      "connectTimeMs": {
+        "p50": 1067.82,
+        "p95": 1310.26,
+        "p99": 1327.52,
+        "max": 1327.52
+      },
+      "tickMs": {
+        "p50": 61.59,
+        "p95": 134.03,
+        "p99": 235.56,
+        "max": 235.56,
+        "avg": 61.14
+      },
+      "snapshotIntervalMs": {
+        "p50": 0.37,
+        "p95": 465.05,
+        "p99": 689.72,
+        "max": 913.71
+      },
+      "rssMemoryMb": 1632,
+      "memoryGrowthDeltaMb": 0,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 18.33,
+      "errorRatePercent": 0,
+      "disconnectCount": 0,
+      "nodesReporting": 3,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 2.82,
+          "p99": 9.62,
+          "max": 36.55,
+          "avg": 0.55
+        },
+        "botMove": {
+          "p50": 0.21,
+          "p95": 0.76,
+          "p99": 2.76,
+          "max": 8.69,
+          "avg": 0.34
+        },
+        "playerMove": {
+          "p50": 0.04,
+          "p95": 0.12,
+          "p99": 0.48,
+          "max": 1.77,
+          "avg": 0.06
+        },
+        "foodEat": {
+          "p50": 0.2,
+          "p95": 15.79,
+          "p99": 27.83,
+          "max": 66.85,
+          "avg": 3.1
+        },
+        "collisions": {
+          "p50": 2.53,
+          "p95": 5.75,
+          "p99": 15.01,
+          "max": 48.51,
+          "avg": 2.96
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 43.1,
+          "p99": 75.71,
+          "max": 188.03,
+          "avg": 7.21
+        },
+        "snapshots": {
+          "p50": 4.98,
+          "p95": 14.75,
+          "p99": 24.92,
+          "max": 59.38,
+          "avg": 6.06
+        }
+      }
+    },
+    {
+      "targetCcu": 250,
+      "actualConnected": 250,
+      "successfulJoins": 250,
+      "activeArenas": 12,
+      "hibernatingArenas": 0,
+      "totalActiveBots": 5749,
+      "realPlayersPerArenaAvg": 20.8,
+      "connectTimeMs": {
+        "p50": 1276.29,
+        "p95": 2334.58,
+        "p99": 2371.65,
+        "max": 2381.22
+      },
+      "tickMs": {
+        "p50": 64.98,
+        "p95": 119.93,
+        "p99": 147.65,
+        "max": 147.65,
+        "avg": 61.65
+      },
+      "snapshotIntervalMs": {
+        "p50": 2.84,
+        "p95": 611.77,
+        "p99": 838.5,
+        "max": 1204.32
+      },
+      "rssMemoryMb": 1811.3,
+      "memoryGrowthDeltaMb": 179.2,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 87.94,
+      "errorRatePercent": 0,
+      "disconnectCount": 0,
+      "nodesReporting": 3,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 2.44,
+          "p99": 3.98,
+          "max": 26.43,
+          "avg": 0.39
+        },
+        "botMove": {
+          "p50": 0.29,
+          "p95": 0.71,
+          "p99": 2.19,
+          "max": 24.33,
+          "avg": 0.39
+        },
+        "playerMove": {
+          "p50": 0.06,
+          "p95": 0.14,
+          "p99": 0.26,
+          "max": 0.84,
+          "avg": 0.07
+        },
+        "foodEat": {
+          "p50": 0.23,
+          "p95": 22.17,
+          "p99": 32.82,
+          "max": 70.45,
+          "avg": 5.38
+        },
+        "collisions": {
+          "p50": 2.47,
+          "p95": 4.55,
+          "p99": 11.68,
+          "max": 26.53,
+          "avg": 2.73
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 41.36,
+          "p99": 67.46,
+          "max": 114.01,
+          "avg": 6.72
+        },
+        "snapshots": {
+          "p50": 7.7,
+          "p95": 19.06,
+          "p99": 30.55,
+          "max": 62.24,
+          "avg": 8.81
+        }
+      }
+    },
+    {
+      "targetCcu": 500,
+      "actualConnected": 457,
+      "successfulJoins": 457,
+      "activeArenas": 12,
+      "hibernatingArenas": 0,
+      "totalActiveBots": 5411,
+      "realPlayersPerArenaAvg": 40.7,
+      "connectTimeMs": {
+        "p50": 1750.5,
+        "p95": 3583.17,
+        "p99": 4243.58,
+        "max": 4251.42
+      },
+      "tickMs": {
+        "p50": 91.21,
+        "p95": 136.48,
+        "p99": 170.03,
+        "max": 170.03,
+        "avg": 84.01
+      },
+      "snapshotIntervalMs": {
+        "p50": 9.83,
+        "p95": 1208.71,
+        "p99": 1489.13,
+        "max": 1959.86
+      },
+      "rssMemoryMb": 1673.8,
+      "memoryGrowthDeltaMb": 41.7,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 267.04,
+      "errorRatePercent": 0,
+      "disconnectCount": 8,
+      "nodesReporting": 3,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 3.56,
+          "p99": 5.56,
+          "max": 13.52,
+          "avg": 0.53
+        },
+        "botMove": {
+          "p50": 0.58,
+          "p95": 0.92,
+          "p99": 1.97,
+          "max": 9.91,
+          "avg": 0.62
+        },
+        "playerMove": {
+          "p50": 0.18,
+          "p95": 0.38,
+          "p99": 0.95,
+          "max": 13.16,
+          "avg": 0.2
+        },
+        "foodEat": {
+          "p50": 14.79,
+          "p95": 30.3,
+          "p99": 45.52,
+          "max": 98.9,
+          "avg": 13.14
+        },
+        "collisions": {
+          "p50": 3.38,
+          "p95": 6.72,
+          "p99": 13.98,
+          "max": 33.25,
+          "avg": 3.76
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 40.1,
+          "p99": 55.56,
+          "max": 93.16,
+          "avg": 6.36
+        },
+        "snapshots": {
+          "p50": 15.11,
+          "p95": 31.52,
+          "p99": 47.4,
+          "max": 75.21,
+          "avg": 16.47
+        }
+      }
+    },
+    {
+      "targetCcu": 1000,
+      "actualConnected": 555,
+      "successfulJoins": 555,
+      "activeArenas": 24,
+      "hibernatingArenas": 0,
+      "totalActiveBots": 11114,
+      "realPlayersPerArenaAvg": 31.5,
+      "connectTimeMs": {
+        "p50": 1866.36,
+        "p95": 3908.11,
+        "p99": 4241.14,
+        "max": 4251.42
+      },
+      "tickMs": {
+        "p50": 66.03,
+        "p95": 163.52,
+        "p99": 195.9,
+        "max": 195.9,
+        "avg": 74.12
+      },
+      "snapshotIntervalMs": {
+        "p50": 12.13,
+        "p95": 1747.19,
+        "p99": 2247.7,
+        "max": 2490.92
+      },
+      "rssMemoryMb": 3192.4,
+      "memoryGrowthDeltaMb": 1560.4,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 698.86,
+      "errorRatePercent": 0.8,
+      "disconnectCount": 37,
+      "nodesReporting": 3,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 4.44,
+          "p99": 7.32,
+          "max": 22.59,
+          "avg": 0.69
+        },
+        "botMove": {
+          "p50": 0.52,
+          "p95": 0.78,
+          "p99": 2.32,
+          "max": 15.09,
+          "avg": 0.53
+        },
+        "playerMove": {
+          "p50": 0.15,
+          "p95": 0.26,
+          "p99": 0.55,
+          "max": 5.69,
+          "avg": 0.17
+        },
+        "foodEat": {
+          "p50": 9.67,
+          "p95": 26.29,
+          "p99": 40.25,
+          "max": 138.61,
+          "avg": 10.9
+        },
+        "collisions": {
+          "p50": 3.4,
+          "p95": 5.58,
+          "p99": 12.81,
+          "max": 42.98,
+          "avg": 3.58
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 37.06,
+          "p99": 54.72,
+          "max": 364.26,
+          "avg": 6.08
+        },
+        "snapshots": {
+          "p50": 13.15,
+          "p95": 24.14,
+          "p99": 35.96,
+          "max": 90.57,
+          "avg": 14.01
+        }
+      }
+    },
+    {
+      "targetCcu": 2000,
+      "actualConnected": 495,
+      "successfulJoins": 495,
+      "activeArenas": 23,
+      "hibernatingArenas": 0,
+      "totalActiveBots": 10333,
+      "realPlayersPerArenaAvg": 30.4,
+      "connectTimeMs": {
+        "p50": 1866.36,
+        "p95": 3908.11,
+        "p99": 4241.14,
+        "max": 4251.42
+      },
+      "tickMs": {
+        "p50": 92.21,
+        "p95": 163.82,
+        "p99": 209.93,
+        "max": 209.93,
+        "avg": 90.58
+      },
+      "snapshotIntervalMs": {
+        "p50": 19.18,
+        "p95": 2160.01,
+        "p99": 3202.09,
+        "max": 3870.84
+      },
+      "rssMemoryMb": 3846.9,
+      "memoryGrowthDeltaMb": 2214.9,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 1882.21,
+      "errorRatePercent": 1.05,
+      "disconnectCount": 97,
+      "nodesReporting": 3,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 6.96,
+          "p99": 12.77,
+          "max": 33.11,
+          "avg": 1.11
+        },
+        "botMove": {
+          "p50": 0.21,
+          "p95": 0.41,
+          "p99": 1.1,
+          "max": 11.42,
+          "avg": 0.24
+        },
+        "playerMove": {
+          "p50": 0.11,
+          "p95": 0.19,
+          "p99": 0.49,
+          "max": 6.38,
+          "avg": 0.12
+        },
+        "foodEat": {
+          "p50": 7.99,
+          "p95": 17.22,
+          "p99": 27.97,
+          "max": 68.47,
+          "avg": 8.7
+        },
+        "collisions": {
+          "p50": 4.58,
+          "p95": 8.27,
+          "p99": 19.22,
+          "max": 256.04,
+          "avg": 5.05
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 45.15,
+          "p99": 79.86,
+          "max": 405.93,
+          "avg": 7.51
+        },
+        "snapshots": {
+          "p50": 20.43,
+          "p95": 38.57,
+          "p99": 59.57,
+          "max": 148.14,
+          "avg": 22.2
+        }
+      }
+    }
+  ],
+  "siblingShardTest": {
+    "target300": {
+      "targetCcu": 300,
+      "actualConnected": 239,
+      "successfulJoins": 239,
+      "activeArenas": 5,
+      "hibernatingArenas": 1,
+      "totalActiveBots": 2143,
+      "realPlayersPerArenaAvg": 59.8,
+      "connectTimeMs": {
+        "p50": 3235,
+        "p95": 4463.77,
+        "p99": 4467.07,
+        "max": 4467.58
+      },
+      "tickMs": {
+        "p50": 55.73,
+        "p95": 209.93,
+        "p99": 209.93,
+        "max": 209.93,
+        "avg": 77.5
+      },
+      "snapshotIntervalMs": {
+        "p50": 21.69,
+        "p95": 917.96,
+        "p99": 1077.53,
+        "max": 1702.85
+      },
+      "rssMemoryMb": 813.7,
+      "memoryGrowthDeltaMb": -818.4,
+      "cpuPercentEst": 99,
+      "bandwidthMbps": 251.9,
+      "errorRatePercent": 0,
+      "disconnectCount": 1,
+      "nodesReporting": 1,
+      "breakdown": {
+        "botAI": {
+          "p50": 0,
+          "p95": 5.1,
+          "p99": 7.69,
+          "max": 17.3,
+          "avg": 0.77
+        },
+        "botMove": {
+          "p50": 0.15,
+          "p95": 0.32,
+          "p99": 0.53,
+          "max": 13.89,
+          "avg": 0.18
+        },
+        "playerMove": {
+          "p50": 0.09,
+          "p95": 0.18,
+          "p99": 0.25,
+          "max": 0.59,
+          "avg": 0.09
+        },
+        "foodEat": {
+          "p50": 7.47,
+          "p95": 15.34,
+          "p99": 23.56,
+          "max": 40.85,
+          "avg": 7.87
+        },
+        "collisions": {
+          "p50": 2.21,
+          "p95": 5.35,
+          "p99": 10.74,
+          "max": 39.14,
+          "avg": 2.63
+        },
+        "foodMaint": {
+          "p50": 0,
+          "p95": 23.59,
+          "p99": 38.92,
+          "max": 103.27,
+          "avg": 3.97
+        },
+        "snapshots": {
+          "p50": 17.88,
+          "p95": 36.19,
+          "p99": 51.91,
+          "max": 96.16,
+          "avg": 19.52
+        }
+      }
+    },
+    "shardsCreated": [
+      "tier-1:SA",
+      "tier-10:SA",
+      "tier-1:SA:2",
+      "tier-1:SA:3",
+      "tier-1:SA:4"
+    ],
+    "stats": {
+      "tier-1:SA": {
+        "players": 50,
+        "realPlayers": 50,
+        "bots": 445,
+        "totalAlive": 495,
+        "maxPlayers": 500,
+        "tickMs": 36.97,
+        "tickP50": 38.25,
+        "tickP95": 82.59,
+        "tickP99": 137.16,
+        "tickMax": 243.46,
+        "tickAvg": 44.06,
+        "isHibernating": false,
+        "breakdown": {
+          "botAI": {
+            "p50": 0,
+            "p95": 5.31,
+            "p99": 8.58,
+            "max": 9.94,
+            "avg": 0.78
+          },
+          "botMove": {
+            "p50": 0.16,
+            "p95": 0.33,
+            "p99": 0.45,
+            "max": 0.77,
+            "avg": 0.17
+          },
+          "playerMove": {
+            "p50": 0.1,
+            "p95": 0.17,
+            "p99": 0.31,
+            "max": 0.32,
+            "avg": 0.1
+          },
+          "foodEat": {
+            "p50": 8.29,
+            "p95": 18.88,
+            "p99": 40.08,
+            "max": 40.85,
+            "avg": 9.74
+          },
+          "collisions": {
+            "p50": 2.8,
+            "p95": 9.22,
+            "p99": 27.68,
+            "max": 39.14,
+            "avg": 3.84
+          },
+          "foodMaint": {
+            "p50": 0,
+            "p95": 25.62,
+            "p99": 41.84,
+            "max": 103.27,
+            "avg": 4.4
+          },
+          "snapshots": {
+            "p50": 20.73,
+            "p95": 43.66,
+            "p99": 78.5,
+            "max": 96.16,
+            "avg": 24.27
+          }
+        }
+      },
+      "tier-10:SA": {
+        "players": 0,
+        "realPlayers": 0,
+        "bots": 449,
+        "totalAlive": 449,
+        "maxPlayers": 500,
+        "tickMs": 25.68,
+        "tickP50": 47.68,
+        "tickP95": 111.02,
+        "tickP99": 209.93,
+        "tickMax": 214.45,
+        "tickAvg": 51.15,
+        "isHibernating": true,
+        "breakdown": {
+          "botAI": {
+            "p50": 0,
+            "p95": 8.35,
+            "p99": 28.78,
+            "max": 30.83,
+            "avg": 1.39
+          },
+          "botMove": {
+            "p50": 0.24,
+            "p95": 0.46,
+            "p99": 7.43,
+            "max": 11.42,
+            "avg": 0.34
+          },
+          "playerMove": {
+            "p50": 0.16,
+            "p95": 0.27,
+            "p99": 0.71,
+            "max": 7.47,
+            "avg": 0.19
+          },
+          "foodEat": {
+            "p50": 8.45,
+            "p95": 15.45,
+            "p99": 28.94,
+            "max": 52.27,
+            "avg": 7.89
+          },
+          "collisions": {
+            "p50": 5.51,
+            "p95": 16.03,
+            "p99": 25.63,
+            "max": 44.13,
+            "avg": 6.38
+          },
+          "foodMaint": {
+            "p50": 0,
+            "p95": 50.11,
+            "p99": 62.6,
+            "max": 100.65,
+            "avg": 7.43
+          },
+          "snapshots": {
+            "p50": 27.78,
+            "p95": 61.87,
+            "p99": 95.72,
+            "max": 148.14,
+            "avg": 26.35
+          }
+        }
+      },
+      "tier-1:SA:2": {
+        "players": 149,
+        "realPlayers": 149,
+        "bots": 350,
+        "totalAlive": 499,
+        "maxPlayers": 500,
+        "tickMs": 73.49,
+        "tickP50": 60.47,
+        "tickP95": 98.22,
+        "tickP99": 129,
+        "tickMax": 129.82,
+        "tickAvg": 60.19,
+        "isHibernating": false,
+        "breakdown": {
+          "botAI": {
+            "p50": 0,
+            "p95": 7.1,
+            "p99": 9.75,
+            "max": 10.43,
+            "avg": 1.03
+          },
+          "botMove": {
+            "p50": 0.17,
+            "p95": 0.33,
+            "p99": 0.46,
+            "max": 0.55,
+            "avg": 0.18
+          },
+          "playerMove": {
+            "p50": 0.13,
+            "p95": 0.27,
+            "p99": 0.36,
+            "max": 0.59,
+            "avg": 0.14
+          },
+          "foodEat": {
+            "p50": 15.73,
+            "p95": 29.65,
+            "p99": 35.33,
+            "max": 40.26,
+            "avg": 16.37
+          },
+          "collisions": {
+            "p50": 2.78,
+            "p95": 5.37,
+            "p99": 7.41,
+            "max": 9.67,
+            "avg": 3.03
+          },
+          "foodMaint": {
+            "p50": 0,
+            "p95": 24.89,
+            "p99": 39.06,
+            "max": 41.9,
+            "avg": 3.93
+          },
+          "snapshots": {
+            "p50": 34.31,
+            "p95": 59.35,
+            "p99": 74.6,
+            "max": 81.98,
+            "avg": 34.76
+          }
+        }
+      },
+      "tier-1:SA:3": {
+        "players": 50,
+        "realPlayers": 50,
+        "bots": 450,
+        "totalAlive": 500,
+        "maxPlayers": 500,
+        "tickMs": 14.49,
+        "tickP50": 18.04,
+        "tickP95": 38.35,
+        "tickP99": 63.44,
+        "tickMax": 65.99,
+        "tickAvg": 20.76,
+        "isHibernating": false,
+        "breakdown": {
+          "botAI": {
+            "p50": 0,
+            "p95": 4.17,
+            "p99": 6.48,
+            "max": 7.93,
+            "avg": 0.67
+          },
+          "botMove": {
+            "p50": 0.12,
+            "p95": 0.28,
+            "p99": 0.52,
+            "max": 13.89,
+            "avg": 0.21
+          },
+          "playerMove": {
+            "p50": 0.07,
+            "p95": 0.15,
+            "p99": 0.24,
+            "max": 0.25,
+            "avg": 0.08
+          },
+          "foodEat": {
+            "p50": 3.45,
+            "p95": 5.88,
+            "p99": 12.89,
+            "max": 19.85,
+            "avg": 3
+          },
+          "collisions": {
+            "p50": 1.55,
+            "p95": 3.21,
+            "p99": 4.6,
+            "max": 7.1,
+            "avg": 1.82
+          },
+          "foodMaint": {
+            "p50": 0,
+            "p95": 21.04,
+            "p99": 46.23,
+            "max": 55.5,
+            "avg": 3.84
+          },
+          "snapshots": {
+            "p50": 9.53,
+            "p95": 18.43,
+            "p99": 22.96,
+            "max": 29.64,
+            "avg": 10.43
+          }
+        }
+      },
+      "tier-1:SA:4": {
+        "players": 50,
+        "realPlayers": 50,
+        "bots": 449,
+        "totalAlive": 499,
+        "maxPlayers": 500,
+        "tickMs": 17.34,
+        "tickP50": 15.94,
+        "tickP95": 38.25,
+        "tickP99": 44.07,
+        "tickMax": 47.7,
+        "tickAvg": 17.8,
+        "isHibernating": false,
+        "breakdown": {
+          "botAI": {
+            "p50": 0,
+            "p95": 3.33,
+            "p99": 4.61,
+            "max": 5.59,
+            "avg": 0.53
+          },
+          "botMove": {
+            "p50": 0.13,
+            "p95": 0.32,
+            "p99": 0.41,
+            "max": 0.42,
+            "avg": 0.15
+          },
+          "playerMove": {
+            "p50": 0.06,
+            "p95": 0.15,
+            "p99": 0.21,
+            "max": 0.3,
+            "avg": 0.07
+          },
+          "foodEat": {
+            "p50": 3.25,
+            "p95": 5.49,
+            "p99": 5.96,
+            "max": 5.98,
+            "avg": 2.85
+          },
+          "collisions": {
+            "p50": 1.5,
+            "p95": 2.89,
+            "p99": 3.32,
+            "max": 3.5,
+            "avg": 1.65
+          },
+          "foodMaint": {
+            "p50": 0,
+            "p95": 18.57,
+            "p99": 24.31,
+            "max": 24.6,
+            "avg": 3.13
+          },
+          "snapshots": {
+            "p50": 9.32,
+            "p95": 13.04,
+            "p99": 14.12,
+            "max": 14.25,
+            "avg": 8.76
+          }
+        }
+      }
+    }
+  },
+  "chaosRecovery": {
+    "nodeKilled": "gs-fleet-in-01",
+    "failoverDurationMs": 2835.6,
+    "failoverSuccessRate": "30/30"
+  }
+}
