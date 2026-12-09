@@ -165,9 +165,10 @@ const BOT_PULL_STRENGTH = 0.55; // V4: was 0.8 — gentler pull = fewer funnel c
 // ─── BOOST RATIONING (2026-12-03 owner directive: "95% of the bot should
 // never boost") ──
 // Fraction of bots FORBIDDEN from boosting, rolled once per bot at creation
-// and hard-gated in getBotBoost(). The remaining 5% keep the full burst-pace
-// AI so the arena still has visible sprinters.
-export const BOT_NO_BOOST_FRACTION = 0.95;
+// and hard-gated in getBotBoost(). NEON SERPENTS FEEL (owner 2026-12-10):
+// lowered 0.95 → 0.5 so half the arena sprinters boost like the reference
+// build's aggressive bots. The rest keep the cruise-only pacing.
+export const BOT_NO_BOOST_FRACTION = 0.5;
 
 // ── CLUMSY TIER (owner directive 2026-12-04 round 3: "bots still do not die
 // easily" + "let Clumsy bots barely keep personal space — from 100px to 25px,
@@ -3532,7 +3533,7 @@ export function spawnBots(
 //     the residual overlap risk.
 // The 60s respawn rule itself is unchanged (BOT_RESPAWN_DELAY_MS below and
 // the steady-state queue branch).
-const BOT_RESPAWN_DELAY_MS = 60_000;
+const BOT_RESPAWN_DELAY_MS = 20_000;
 
 interface DeadBotRecord {
   type: BotType;

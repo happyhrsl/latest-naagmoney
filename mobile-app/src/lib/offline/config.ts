@@ -17,16 +17,22 @@ export const ARENA_GRID_SIZE = 100;
 // ============================================================================
 
 /** Base movement speed (pixels per tick at 60fps) — 0.75 × 60 = 45 px/s
- *  2026-12-07 owner tuning round 2: "make normal speed 45px/s and boost speed
- *  90px/s" (was 0.625 px/tick = 37.5 px/s after the halving round). MUST stay
- *  identical to venom-arena-server/src/lib/snake/config.ts (the server scales
- *  it ×3 for its 20Hz tick — same 45 px/s real-world velocity). */
-export const BASE_SPEED = 0.75;
+ *  NEON SERPENTS FEEL (owner 2026-12-10): raised with the server retune by the
+ *  same 1.92× factor (0.75 × 2.4/1.25 = 1.44 px/tick = 86 px/s) so the phone
+ *  keeps its deliberate view-proportional pacing (~0.6× of the desktop world
+ *  speed — smaller screens show less world at the same zoom). */
+export const BASE_SPEED = 1.44;
 
-/** Speed while boosting (pixels per tick at 60fps) — 2.0× base (1.5 × 60 = 90 px/s,
- *  2026-12-07 owner tuning round 2: explicit 90 px/s target, was 1.25 px/tick /
- *  75 px/s after the halving round — boost remains exactly 2× normal). */
-export const BOOST_SPEED = 1.5;
+/** Speed while boosting (pixels per tick at 60fps) — 2.3× base (Neon Serpents
+ *  BOOST_MULT = 2.3): 3.31 × 60 = 199 px/s. */
+export const BOOST_SPEED = 3.31;
+
+/** Neon Serpents mass-based turn rate — rad per 60Hz tick. Lockstep instance
+ *  of venom-arena-server/src/lib/snake/config.ts computeTurnRate (same
+ *  formula; offline applies it directly per 60Hz tick). */
+export function computeTurnRate(score: number): number {
+  return Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(score, 0)) / 55));
+}
 
 /** Multiplier on the minimum turn radius WHILE BOOSTING. Was hardcoded 1.35 in
  *  both moveSnake implementations; 2026-12-07 owner report "turn while boosting
@@ -124,7 +130,7 @@ export const FOOD_SPAWN_WEIGHTS: [number, number, number] = [0.93, 0.04, 0.03];
 export const FOOD_VALUES: [number, number, number] = [1, 3, 5];
 
 /** Visual radii for [small, medium, large] food — reduced for cleaner look */
-export const FOOD_RADII: [number, number, number] = [1.5, 2, 3];
+export const FOOD_RADII: [number, number, number] = [2, 3, 4];
 
 // ============================================================================
 // FOOD COLORS — 10-color vibrant palette (slither.io style)
@@ -412,8 +418,10 @@ export const LEGENDARY_GLOW_SIZE = 16;
 // ============================================================================
 
 /** Pull zone: food within (snake head radius + this) pixels of head center gets
- *  attracted. Set to 0 to disable magnetic pull physics (static food). */
-export const FOOD_MAGNET_PULL_RADIUS = 0;
+ *  attracted. NEON SERPENTS FEEL (owner 2026-12-10): re-enabled at 70 — the
+ *  reference build eats with reach = snakeRadius + 70, so orbs visibly FLY
+ *  into your head. Set to 0 to disable magnetic pull physics (static food). */
+export const FOOD_MAGNET_PULL_RADIUS = 70;
 
 /** Death zone: food within (snake head radius + this) pixels is eaten instantly.
  *  12px = generous contact eating boundary matching Slither.io mechanics:

@@ -36,6 +36,7 @@ import type { MinimapDot } from '@/lib/game/protocol';
 import {
   fillPaint,
   strokePaint,
+  additiveFillPaint,
   labelFont,
   measureTextCached,
 } from '@/lib/game/snake-paints';
@@ -245,6 +246,10 @@ export class SkiaWorldRenderer {
 
     // ── Food (color-bucketed batch + border stroke on EVERY orb — web
     //    renderer.ts drawFood :118-176, borderWidth max(0.5, 0.6*zoom/dpr)) ──
+    //    NEON SERPENTS (owner 2026-12-10): every orb also gets the additive
+    //    3-layer glow sprite (halo 2.8r α.16 + mid glow 1.9r α.34 + white
+    //    specular dot) with the reference build's breathing pulse — web parity
+    //    of the orbSprite pass in venom-arena-client renderer.ts drawFood.
     // B9: web radius math — r = radius*zoom, CULL r<0.5, snap r<4 →
     // round(r*2)/2. No 1.5px floor.
     const foods = state.foods;
@@ -257,7 +262,7 @@ export class SkiaWorldRenderer {
       let r = f.radius * ct.zoom;
       if (r < 0.5) continue; // web cull (renderer.ts:68)
       if (r < 4) r = Math.round(r * 2) / 2; // web blur fix snap (renderer.ts:71-73)
-      if (sx < -8 || sy < -8 || sx > width + 8 || sy > height + 8) continue;
+      if (sx < -30 || sy < -30 || sx > width + 30 || sy > height + 30) continue; // margin covers the 2.8r halo
       let arr = buckets.get(f.color);
       if (!arr) {
         arr = [];
@@ -268,9 +273,26 @@ export class SkiaWorldRenderer {
     for (const [color, arr] of buckets) {
       const paint = fillPaint(color);
       const border = strokePaint(borderForFoodColor(color), borderWidth);
+      const halo = additiveFillPaint(color, 0.16);
+      const mid = additiveFillPaint(color, 0.34);
       for (const [sx, sy, r] of arr) {
-        canvas.drawCircle(sx, sy, r, paint);
-        canvas.drawCircle(sx, sy, r, border);
+        if (r >= 2) {
+          const pulse = 1 + 0.07 * Math.sin(timeMs * 0.004 + sx * 0.05 + sy * 0.03);
+          canvas.drawCircle(sx, sy, r * 2.8 * pulse, halo);
+          canvas.drawCircle(sx, sy, r * 1.9 * pulse, mid);
+        }
+        canvas.drawCircle(sx, sy, r * 1.1, paint);
+        canvas.drawCircle(sx, sy, r * 1.1, border);
+      }
+    }
+    // White specular dots (one cached paint, batched after all cores).
+    {
+      const spec = fillPaint('#ffffff', 0.85);
+      for (const [, arr] of buckets) {
+        for (const [sx, sy, r] of arr) {
+          if (r < 2) continue;
+          canvas.drawCircle(sx - r * 0.18, sy - r * 0.18, r * 0.5, spec);
+        }
       }
     }
 

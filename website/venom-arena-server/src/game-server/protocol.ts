@@ -52,8 +52,10 @@ export class StringTable {
   strings: string[] = [];
   private _index: Map<string, number> = new Map();
 
-  /** Food radius lookup table: index → actual radius value */
-  static FOOD_RADII_LOOKUP = [1.5, 2.0, 3.0];
+  /** Food radius lookup table: index → actual radius value.
+   *  NEON SERPENTS: chunky orbs — MUST match FOOD_RADII in
+   *  src/lib/snake/config.ts and the client decoders. */
+  static FOOD_RADII_LOOKUP = [2.0, 3.0, 4.0];
 
   /** Reverse lookup: radius value → index (returns 0 if not found) */
   static RADIUS_TO_INDEX(r: number): number {

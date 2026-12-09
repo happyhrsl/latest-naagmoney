@@ -2,7 +2,7 @@
 // background-themes.ts — arena background catalog + Skia painters
 // ============================================================================
 // 1:1 port of the web's venom-arena-client/src/lib/snake/backgrounds.ts:
-// 58 fully-static themes (zero per-frame animation). Each theme is
+// 59 fully-static themes (zero per-frame animation). Each theme is
 // PURE DATA (base solid/linear/radial + world-locked pattern + accent) and the
 // catalog below is AUTO-GENERATED from the web makeTheme spec list.
 // The painters (bottom of file) are the Skia equivalents of drawBackgroundBase /
@@ -10,7 +10,8 @@
 // The active theme is resolved from the persisted player profile
 // ('va_player_cache' → currentBackground) exactly like the web's AuthProvider
 // → setActiveBackgroundTheme(player.currentBackground). Nothing equipped →
-// 'bg-classic-dark' (#0a0a0f + rgba(255,255,255,0.06) grid).
+// 'bg-neon-hex' (NEON SERPENTS default floor, owner 2026-12-10); the original
+// 'bg-classic-dark' stays available and remains the hard safety fallback.
 
 export interface BackgroundTheme {
   id: string;
@@ -24,11 +25,15 @@ export interface BackgroundTheme {
     size?: number;
     glowRgb?: string;
     glowOpacity?: number;
+    /** NEON SERPENTS hex tiles: cell fill tint 'r,g,b' (drawn UNDER the stroke) */
+    fillRgb?: string;
+    fillOpacity?: number;
   };
   accentRgb: string;
 }
 
 export const BACKGROUND_THEMES: BackgroundTheme[] = [
+  { category: "dark", id: "bg-neon-hex", name: "Neon Hex", base: { type: "solid", colors: ['#161c22'] }, pattern: { type: "hex", rgb: '31,40,48', opacity: 0.85, size: 52, fillRgb: '14,18,22', fillOpacity: 0.85 }, accentRgb: '224,42,42' },
   { category: "dark", id: "bg-classic-dark", name: "Classic Dark", base: { type: "solid", colors: ['#0a0a0f'] }, pattern: { type: "grid", rgb: '255,255,255', opacity: 0.06 }, accentRgb: '239,68,68' },
   { category: "dark", id: "bg-neon-synthwave", name: "Neon Synthwave", base: { type: "linear", colors: ['#1a1033', '#0d0a1f'] }, pattern: { type: "grid", rgb: '236,72,153', opacity: 0.09, glowRgb: '34,211,238', glowOpacity: 0.05 }, accentRgb: '236,72,153' },
   { category: "dark", id: "bg-venom-pit", name: "Venom Pit", base: { type: "radial", colors: ['#0d1b12', '#050a06'] }, pattern: { type: "hex", rgb: '52,211,153', opacity: 0.07, size: 120 }, accentRgb: '52,211,153' },
@@ -89,15 +94,19 @@ export const BACKGROUND_THEMES: BackgroundTheme[] = [
   { category: "vibrant", id: "bg-aurora-borealis", name: "Aurora Borealis", base: { type: "linear", colors: ['#032128', '#140827'] }, pattern: { type: "dunes", rgb: '45,212,191', opacity: 0.08, size: 150 }, accentRgb: '45,212,191' },
 ];
 
-export const CLASSIC_DARK: BackgroundTheme = BACKGROUND_THEMES[0]!;
+/** NEON SERPENTS default floor (bg-neon-hex) — first catalog entry. */
+export const NEON_HEX: BackgroundTheme = BACKGROUND_THEMES[0]!;
+/** Original dark grid theme — kept as the hard safety fallback. */
+export const CLASSIC_DARK: BackgroundTheme =
+  BACKGROUND_THEMES.find((t) => t.id === 'bg-classic-dark') ?? NEON_HEX;
 
 // ─── Active theme resolution (web setActiveBackgroundTheme parity) ──────────
 
-let activeTheme: BackgroundTheme = CLASSIC_DARK;
+let activeTheme: BackgroundTheme = NEON_HEX;
 
 /** Explicit theme override (web AuthProvider → setActiveBackgroundTheme). */
 export function setActiveBackgroundTheme(id: string | null | undefined): void {
-  activeTheme = getBackgroundById(id ?? '') ?? CLASSIC_DARK;
+  activeTheme = getBackgroundById(id ?? '') ?? NEON_HEX;
 }
 
 export function getActiveBackgroundTheme(): BackgroundTheme {
@@ -110,10 +119,11 @@ export function getBackgroundById(id: string): BackgroundTheme | undefined {
 
 /** Cached player-cache read — resolves the equipped background theme. */
 let _profileCacheRaw: string | null = null;
-let _profileCacheTheme: BackgroundTheme = CLASSIC_DARK;
+let _profileCacheTheme: BackgroundTheme = NEON_HEX;
 
 /** Read 'va_player_cache' → currentBackground (web AuthProvider parity).
- *  Falls back to classic dark when nothing is equipped / profile missing. */
+ *  Falls back to the Neon Serpents default floor when nothing is equipped /
+ *  profile missing. */
 export function resolveActiveBackgroundTheme(): BackgroundTheme {
   let raw: string | null = null;
   try {
@@ -123,13 +133,13 @@ export function resolveActiveBackgroundTheme(): BackgroundTheme {
   }
   if (raw !== _profileCacheRaw) {
     _profileCacheRaw = raw;
-    let theme: BackgroundTheme = CLASSIC_DARK;
+    let theme: BackgroundTheme = NEON_HEX;
     if (raw) {
       try {
         const bgId = (JSON.parse(raw) as { currentBackground?: string }).currentBackground;
-        theme = getBackgroundById(bgId ?? '') ?? CLASSIC_DARK;
+        theme = getBackgroundById(bgId ?? '') ?? NEON_HEX;
       } catch {
-        theme = CLASSIC_DARK;
+        theme = NEON_HEX;
       }
     }
     _profileCacheTheme = theme;
@@ -160,6 +170,12 @@ export function themeBoundaryStrokes(theme: BackgroundTheme): [string, string, s
 
 function themePatternStyle(theme: BackgroundTheme): string {
   return `rgba(${theme.pattern.rgb},${theme.pattern.opacity})`;
+}
+
+function themePatternFillStyle(theme: BackgroundTheme): string | null {
+  return theme.pattern.fillRgb !== undefined
+    ? `rgba(${theme.pattern.fillRgb},${theme.pattern.fillOpacity ?? 1})`
+    : null;
 }
 
 function themePatternGlowStyle(theme: BackgroundTheme): string | null {
@@ -353,7 +369,9 @@ function drawDotsPattern(
   });
 }
 
-/** Web drawHexPattern — flat-top hexagon cells (circumradius size/2). */
+/** Web drawHexPattern — flat-top hexagon cells (circumradius size/2).
+ *  NEON SERPENTS: optional per-cell FILL pass under the outline stroke
+ *  (bg-neon-hex fills #0e1216 tiles and strokes #1f2830 bevels). */
 function drawHexPattern(
   canvas: SkCanvas,
   theme: BackgroundTheme,
@@ -366,6 +384,7 @@ function drawHexPattern(
   const wStep = R * Math.sqrt(3);
   const hStep = R * 1.5;
   if (wStep * camera.zoom < 12) return;
+  const fillStyle = themePatternFillStyle(theme);
   withWorldTransform(canvas, camera, width, height, (left, right, top, bottom) => {
     const row0 = Math.floor(top / hStep);
     const row1 = Math.floor(bottom / hStep);
@@ -389,8 +408,19 @@ function drawHexPattern(
         builder.close();
       }
     }
+    const path = builder.build();
+    if (fillStyle) {
+      const fillKey = `${theme.id}|hexfill`;
+      let fp = _themePaintCache.get(fillKey);
+      if (!fp) {
+        fp = fillPaint(fillStyle);
+        if (_themePaintCache.size >= 96) _themePaintCache.clear();
+        _themePaintCache.set(fillKey, fp);
+      }
+      canvas.drawPath(path, fp);
+    }
     canvas.drawPath(
-      builder.build(),
+      path,
       strokePaint(themePatternStyle(theme), 1 / dpr / camera.zoom, 1),
     );
   });

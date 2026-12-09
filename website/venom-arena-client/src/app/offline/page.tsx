@@ -28,7 +28,7 @@ export default function OfflinePage() {
     <main
       role="main"
       aria-busy="false"
-      className="flex min-h-dvh flex-col items-center justify-center gap-5 bg-[#0a0a0f] px-4 py-8 text-center sm:px-6"
+      className="flex min-h-dvh flex-col items-center justify-center gap-5 bg-[#161c22] px-4 py-8 text-center sm:px-6"
       style={{
         // Match the radial glow from public/offline.html so the two pages
         // are visually identical (the SW fallback hands a navigator from

@@ -40,9 +40,9 @@ for (const id of ['practice-easy', 'practice-medium', 'practice-hard']) {
   check(`${id}.mapRadiusSq === 36000000`, ac.mapRadiusSq === 6000 * 6000, `got ${ac.mapRadiusSq}`);
 }
 
-console.log('── R1b: speed constants (unchanged from 6f3e8d5e) ──');
-check('BASE_SPEED = 1.25 px/tick (75 px/s)', BASE_SPEED === 1.25, `${BASE_SPEED * 60} px/s`);
-check('BOOST_SPEED = 2.5 px/tick (150 px/s)', BOOST_SPEED === 2.5, `${BOOST_SPEED * 60} px/s`);
+console.log('── R1b: speed constants (Neon Serpents retune 2026-12-10) ──');
+check('BASE_SPEED = 2.4 px/tick (144 px/s)', BASE_SPEED === 2.4, `${BASE_SPEED * 60} px/s`);
+check('BOOST_SPEED = 5.52 px/tick (331 px/s)', BOOST_SPEED === 5.52, `${BOOST_SPEED * 60} px/s`);
 
 console.log('── R1c: smooth-turn model constants (friend spec) ──');
 check('TURN_RAMP_TIME = 0.3s', TURN_RAMP_TIME === 0.3, `${TURN_RAMP_TIME}`);

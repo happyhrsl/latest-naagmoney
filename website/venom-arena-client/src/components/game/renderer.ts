@@ -29,6 +29,37 @@ const _fGlowYs: number[] = [];
 const _fGlowRs: number[] = [];
 const _fGlowCI: number[] = [];
 
+// ─── NEON SERPENTS orb sprites (owner 2026-12-10) ─────────────────────────
+// Faithful port of the reference build's orbSprites: a 64px canvas per color
+// with 3 additive layers (outer halo α.16 r31, mid glow α.34 r21, solid core
+// r11) plus a white specular dot — drawn at 6.4× the orb's radius so the
+// core lands at 1.1r and the halo reaches 3.1r, exactly like Neon Serpents.
+const _ORB_SPRITE_SIZE = 64;
+const _orbSpriteCache: Map<string, HTMLCanvasElement> = new Map();
+function getOrbSprite(color: string): HTMLCanvasElement {
+  let sprite = _orbSpriteCache.get(color);
+  if (sprite) return sprite;
+  sprite = document.createElement('canvas');
+  sprite.width = _ORB_SPRITE_SIZE;
+  sprite.height = _ORB_SPRITE_SIZE;
+  const g = sprite.getContext('2d');
+  if (g) {
+    const TAU = Math.PI * 2;
+    g.fillStyle = color;
+    g.globalAlpha = 0.16;
+    g.beginPath(); g.arc(32, 32, 31, 0, TAU); g.fill();
+    g.globalAlpha = 0.34;
+    g.beginPath(); g.arc(32, 32, 21, 0, TAU); g.fill();
+    g.globalAlpha = 1;
+    g.beginPath(); g.arc(32, 32, 11, 0, TAU); g.fill();
+    g.fillStyle = '#fff';
+    g.globalAlpha = 0.85;
+    g.beginPath(); g.arc(30, 30, 5, 0, TAU); g.fill();
+  }
+  _orbSpriteCache.set(color, sprite);
+  return sprite;
+}
+
 export function drawFood(
   ctx: CanvasRenderingContext2D,
   foods: FoodOrb[],
@@ -56,9 +87,9 @@ export function drawFood(
   for (let i = 0; i < foods.length; i++) {
     const f = foods[i];
 
-    // Cull off-screen
-    if (f.x < viewport.left - 20 || f.x > viewport.right + 20) continue;
-    if (f.y < viewport.top - 20 || f.y > viewport.bottom + 20) continue;
+    // Cull off-screen (margin covers the 3.1× glow halo of the sprite pass)
+    if (f.x < viewport.left - 30 || f.x > viewport.right + 30) continue;
+    if (f.y < viewport.top - 30 || f.y > viewport.bottom + 30) continue;
 
     const sx = w2sX(f.x, ct);
     const sy = w2sY(f.y, ct);
@@ -93,6 +124,28 @@ export function drawFood(
 
   const glowColors = isLightBg ? FOOD_GLOW_COLORS_LIGHT_BG : FOOD_GLOW_COLORS;
 
+  // ── NEON SERPENTS glow-sprite pass (additive) ─────────────────────────
+  // Every orb ≥ 2 screen-px renders through its cached 3-layer sprite at
+  // 6.4× radius with the reference build's gentle breathing pulse. Tiny
+  // far-away orbs fall through to the crisp batched fill/border below (LOD).
+  {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let pi = 0; pi < FOOD_COLOR_PALETTE.length; pi++) {
+      const fillColor = FOOD_COLOR_PALETTE[pi]!;
+      const bucket = _fBuckets.get(fillColor);
+      if (!bucket || bucket.xs.length === 0) continue;
+      const sprite = getOrbSprite(fillColor);
+      for (let j = 0; j < bucket.xs.length; j++) {
+        const r = bucket.rs[j]!;
+        if (r < 2) continue;
+        const sz = r * 6.4 * (1 + 0.07 * Math.sin(now * 0.004 + bucket.xs[j]! * 0.05 + bucket.ys[j]! * 0.03));
+        ctx.drawImage(sprite, bucket.xs[j]! - sz / 2, bucket.ys[j]! - sz / 2, sz, sz);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
   // Draw magnetized glow rings first (behind food)
   if (glowXs.length > 0) {
     const dpr = window.devicePixelRatio || 1;
@@ -123,7 +176,9 @@ export function drawFood(
   const dpr = window.devicePixelRatio || 1;
   const borderWidth = Math.max(0.5, 0.6 * zoom / dpr);
 
-  // Palette colors first (deterministic order)
+  // Palette colors first (deterministic order). Orbs already covered by the
+  // Neon sprite pass (r ≥ 2) still get the crisp core + rim on top — the rim
+  // keeps every orb readable against matching-color tiles (slither.io look).
   for (let pi = 0; pi < FOOD_COLOR_PALETTE.length; pi++) {
     const fillColor = FOOD_COLOR_PALETTE[pi]!;
     const bucket = _fBuckets.get(fillColor);
@@ -134,8 +189,10 @@ export function drawFood(
     ctx.fillStyle = fillColor;
     ctx.beginPath();
     for (let j = 0; j < bucket.xs.length; j++) {
-      ctx.moveTo(bucket.xs[j] + bucket.rs[j], bucket.ys[j]);
-      ctx.arc(bucket.xs[j], bucket.ys[j], bucket.rs[j], 0, Math.PI * 2);
+      const r = bucket.rs[j]!;
+      const coreR = r >= 2 ? r * 1.1 : r; // sprite core lands at 1.1r
+      ctx.moveTo(bucket.xs[j]! + coreR, bucket.ys[j]!);
+      ctx.arc(bucket.xs[j]!, bucket.ys[j]!, coreR, 0, Math.PI * 2);
     }
     ctx.fill();
 

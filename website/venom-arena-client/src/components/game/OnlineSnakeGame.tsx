@@ -1058,7 +1058,7 @@ export default function OnlineSnakeGame({ onExit, onPlayAgain, arenaId, useTicke
       if (!snap) {
         // No gameplay snapshot (connecting/error/disconnected) → no boost SFX.
         setBoostActive(false);
-        ctx.fillStyle = '#0a0a0f';
+        ctx.fillStyle = '#161c22'; // Neon Serpents default floor base
         ctx.fillRect(0, 0, w, h);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -1685,7 +1685,7 @@ export default function OnlineSnakeGame({ onExit, onPlayAgain, arenaId, useTicke
   // ── Render (JSX) — NO stale death overlay, only UI controls ──
   return (
     <div
-      className={`bg-[#0a0a0f] overflow-hidden ${landscapeRotate ? '' : 'relative w-full h-full'}`}
+      className={`bg-[#161c22] overflow-hidden ${landscapeRotate ? '' : 'relative w-full h-full'}`}
       style={landscapeRotate ? {
         position: 'absolute',
         top: '50%',

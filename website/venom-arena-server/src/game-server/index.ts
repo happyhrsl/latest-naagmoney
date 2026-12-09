@@ -34,9 +34,8 @@ import {
 import { collectFreezeAnchors, nearestAnchorDistSq, nearestAnchor, isFreezeDistSq, computeFreezeDistSq, type FreezeAnchor } from '../lib/snake/freeze';
 import {
   // MOVEMENT
-  BASE_SPEED as CONFIG_BASE_SPEED, BOOST_SPEED as CONFIG_BOOST_SPEED, MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS, MAX_TURN_RADIUS, SEGMENT_SPACING,
-  TURN_RAMP_TIME, TURN_RAMP_START, TURN_RAMP_DROP, COIL_TIGHTEN_TIME, COIL_TIGHTEN_MAX, COIL_RELEASE_TIME,
-  TURN_RAMP_DEADZONE_RAD, COIL_HOLD_DEADZONE_RAD,
+  BASE_SPEED as CONFIG_BASE_SPEED, BOOST_SPEED as CONFIG_BOOST_SPEED, SEGMENT_SPACING,
+  computeTurnRate,
   computeBodyLength, computeBodyRadius,
   // FOOD
   FOOD_SPAWN_WEIGHTS, FOOD_VALUES, FOOD_RADII,
@@ -177,8 +176,8 @@ const SNAPSHOT_INTERVAL = 1; // broadcast every tick (20Hz snapshots)
 const DEATH_SCREEN_DELAY = 6000; // ms before disconnecting dead player (6s: 5s elimination banner + 1s overlay)
 
 // Scale speeds so snakes maintain exact same real-world velocity (px/sec) at 20Hz as at 60Hz:
-// BASE_SPEED = 2.0 px/tick @ 60Hz -> 6.0 px/tick @ 20Hz (120 px/sec)
-// BOOST_SPEED = 4.0 px/tick @ 60Hz -> 12.0 px/tick @ 20Hz (240 px/sec)
+// BASE_SPEED = 2.4 px/tick @ 60Hz -> 7.2 px/tick @ 20Hz (144 px/sec) — Neon Serpents pacing
+// BOOST_SPEED = 5.52 px/tick @ 60Hz -> 16.56 px/tick @ 20Hz (331 px/sec, 2.3× Neon boost)
 const SPEED_SCALE = 60 / TICK_RATE;
 const BASE_SPEED = CONFIG_BASE_SPEED * SPEED_SCALE;
 const BOOST_SPEED = CONFIG_BOOST_SPEED * SPEED_SCALE;
@@ -876,49 +875,18 @@ function moveSnake(snake: Snake, targetAngle: number, wantBoost: boolean, now: n
 
   const canBoost = wantBoost && snake.score >= BOOST_MIN_SCORE;
   const currentSpeed = canBoost ? BOOST_SPEED : BASE_SPEED;
-  // Classic .io-arena min turn radius: the cap is a RADIUS, not a rate.
-  // Floor grows with body size so big snakes coil visibly, but is CAPPED at
-  // MAX_TURN_RADIUS so even the biggest snakes can still steer (was unbounded).
-  // (spiral assist removed — turn radius is now fixed by snake size, not
-  // sharpened over time by holding a turn.)
-  // SMOOTH-TURN MODEL (friend spec 2026-12-04): on top of the fixed radius,
-  //   (a) a turn-in RAMP gives a fresh turn 35% → 100% authority over 0.3s,
-  //   (b) sustained hard turns tighten the coil up to 45% toward the absolute
-  //   floor over 1.2s and relax in 0.5s. Forward speed is NEVER touched.
-  const absoluteMinRadius = Math.max(7, snake.bodyRadius * 0.7);
-  const minTurnRadius = Math.min(
-    Math.max(MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS * snake.bodyRadius),
-    MAX_TURN_RADIUS,
-  );
-  const effMinRadius = Math.max(absoluteMinRadius, minTurnRadius);
+  // NEON SERPENTS TURN MODEL (owner 2026-12-10): mass-based turn-rate cap
+  // straight from the reference build —
+  //   maxTurn = max(0.035, 0.11 / (1 + sqrt(score)/55)) rad per 60Hz tick,
+  // applied here as × SPEED_SCALE (3) per 20Hz tick (identical real-time
+  // angular velocity). Replaces the radius-derived cap + smooth-turn
+  // ramp/coil model. Boosting does NOT widen the turn (Neon behavior).
+  // Lockstep: venom-arena-client/src/lib/snake/engine.ts (60Hz instance),
+  // mobile-app/src/lib/offline/engine.ts (60Hz instance),
+  // mobile-app/src/lib/game/self-predictor.ts advanceTurn (60Hz instance).
+  const maxTurn = computeTurnRate(snake.score) * SPEED_SCALE;
 
-  // ── Per-snake smooth-turn state (undefined = 0: fresh spawns start at rest) ──
-  const dt = 1 / TICK_RATE; // 0.05s at the 20Hz server tick
-  const absDiff = Math.abs(diff);
-  const prevRamp = snake.turnRamp ?? 0;
-  const prevCoil = snake.coilHold ?? 0;
-
-  const ramp = absDiff > TURN_RAMP_DEADZONE_RAD
-    ? Math.min(1, prevRamp + dt / TURN_RAMP_TIME)
-    : Math.max(0, prevRamp - dt / TURN_RAMP_DROP);
-  snake.turnRamp = ramp;
-
-  const coil = absDiff > COIL_HOLD_DEADZONE_RAD
-    ? Math.min(1, prevCoil + dt / COIL_TIGHTEN_TIME)
-    : Math.max(0, prevCoil - dt / COIL_RELEASE_TIME);
-  snake.coilHold = coil;
-
-  // Coil tightening: slide the effective radius toward the absolute floor.
-  // absoluteMinRadius ≤ effMinRadius always, so the result stays inside
-  // [absoluteMinRadius, effMinRadius] — never a hairpin.
-  const coilRadius = effMinRadius + (absoluteMinRadius - effMinRadius) * (coil * COIL_TIGHTEN_MAX);
-
-  const speedRadiusMult = canBoost ? 1.35 : 1.0;
-  const maxTurn = currentSpeed / (coilRadius * speedRadiusMult);
-  // Turn-in ramp: scale the per-tick cap — never the speed.
-  const rampedMaxTurn = maxTurn * (TURN_RAMP_START + (1 - TURN_RAMP_START) * ramp);
-
-  const clampedTurn = Math.max(-rampedMaxTurn, Math.min(rampedMaxTurn, diff));
+  const clampedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff));
   snake.angle += clampedTurn;
   if (snake.angle > Math.PI) snake.angle -= 2 * Math.PI;
   else if (snake.angle < -Math.PI) snake.angle += 2 * Math.PI;
@@ -1045,7 +1013,7 @@ function killSnake(snake: Snake, nextFoodId: { value: number }, foods: FoodOrb[]
   // grows to keep the full payout. A minimum of 3 orbs keeps every kill
   // worth something.
   const room = ac.foodMaxCount - foods.length;
-  const slotCount = Math.min(maxFood, 500, Math.max(room, 3));
+  const slotCount = Math.min(maxFood, 120, Math.max(room, 3));
   const largeCount = Math.max(1, Math.floor(slotCount * 0.4));
   const medCount = Math.max(1, Math.floor(slotCount * 0.3));
   const smallCount = Math.max(1, slotCount - largeCount - medCount);

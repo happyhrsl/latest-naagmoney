@@ -7,10 +7,15 @@
 
 // ─── Movement ────────────────────────────────────────────────────────────────
 
-/** Base movement speed (pixels per tick at 60fps). */
-export const BASE_SPEED = 0.75; // 2026-12-07 owner tuning round 2 (see offline/config.ts) — 45 px/s; server sends 2.25 px/tick @20Hz
-/** Speed while boosting — 2.0× base. */
-export const BOOST_SPEED = 1.5; // 2.0x base — 90 px/s (web parity)
+/** Base movement speed (pixels per tick at 60fps).
+ *  NEON SERPENTS (owner 2026-12-10): 2.4 px/tick = 144 px/s — the 60Hz instance
+ *  of the server's value (server runs 2.4 × 3 = 7.2 px/tick @ 20Hz). This also
+ *  FIXES the previous predictor desync: the old 0.75 here was 40% slower than
+ *  the server's real 1.25×3/60, so the self-prediction trail constantly fell
+ *  behind server truth and lived inside the reconcile pull. */
+export const BASE_SPEED = 2.4;
+/** Speed while boosting — 2.3× base (Neon Serpents BOOST_MULT): 5.52 = 331 px/s. */
+export const BOOST_SPEED = 5.52;
 
 /** Genre-standard minimum turn radius (world px). */
 export const MIN_TURN_RADIUS_BASE = 10;

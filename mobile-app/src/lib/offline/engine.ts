@@ -26,9 +26,8 @@ import { nowMs } from './now';
 import { PRESET_SKINS } from '@/lib/game/preset-skins';
 import {
   // MOVEMENT
-  BASE_SPEED, BOOST_SPEED, BOOST_TURN_RADIUS_MULT, MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS, MAX_TURN_RADIUS, SEGMENT_SPACING,
-  TURN_RAMP_TIME, TURN_RAMP_START, TURN_RAMP_DROP, COIL_TIGHTEN_TIME, COIL_TIGHTEN_MAX, COIL_RELEASE_TIME,
-  TURN_RAMP_DEADZONE_RAD, COIL_HOLD_DEADZONE_RAD,
+  BASE_SPEED, BOOST_SPEED, SEGMENT_SPACING,
+  computeTurnRate,
   FIXED_DT,
   computeBodyLength, computeBodyRadius,
   // FOOD
@@ -340,60 +339,17 @@ function moveSnake(snake: Snake, targetAngle: number, wantBoost: boolean, now: n
 
   const canBoost = wantBoost && snake.score >= BOOST_MIN_SCORE;
   const currentSpeed = canBoost ? BOOST_SPEED : BASE_SPEED;
-  // Classic .io-arena min turn radius: the cap is a RADIUS, not a rate.
-  // Floor grows with body size so big snakes coil visibly, but is CAPPED at
-  // MAX_TURN_RADIUS so even the biggest snakes can still steer (was unbounded).
-  // (spiral assist removed — turn radius is now fixed by snake size, not
-  // sharpened over time by holding a turn.)
-  // SMOOTH-TURN MODEL (friend spec 2026-12-04; PHASE-1 retune 2026-12-06): on
-  // top of the fixed radius,
-  //   (a) PHASE-1: TURN_RAMP_START = 1.0 → instant authority (the head rotates
-  //       the instant touch/joystick input changes — the old 35%-start ramp is
-  //       gone),
-  //   (b) sustained hard turns tighten the coil by up to 18% toward the
-  //   absolute floor over 0.6s and relax in 0.5s. Forward speed is NEVER
-  //   touched. Server game-server/index.ts moveSnake runs the identical model
-  //   at 20Hz.
-  const absoluteMinRadius = Math.max(7, snake.bodyRadius * 0.7);
-  const minTurnRadius = Math.min(
-    Math.max(MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS * snake.bodyRadius),
-    MAX_TURN_RADIUS,
-  );
-  const effMinRadius = Math.max(absoluteMinRadius, minTurnRadius);
+  // NEON SERPENTS TURN MODEL (owner 2026-12-10): mass-based turn-rate cap
+  // from the reference build — max(0.035, 0.11/(1+sqrt(score)/55)) rad per
+  // 60Hz tick. The server runs the identical angular velocity at 20Hz
+  // (computeTurnRate × SPEED_SCALE). Boosting does NOT widen the turn.
+  // Lockstep: server index.ts moveSnake, web engine.ts, app self-predictor.
+  const maxTurn = computeTurnRate(snake.score);
 
-  // ── Per-snake smooth-turn state (undefined = 0: fresh spawns start at rest) ──
-  const dt = FIXED_DT; // 1/60s offline tick
-  const absDiff = Math.abs(diff);
-  const prevRamp = snake.turnRamp ?? 0;
-  const prevCoil = snake.coilHold ?? 0;
-
-  const ramp = absDiff > TURN_RAMP_DEADZONE_RAD
-    ? Math.min(1, prevRamp + dt / TURN_RAMP_TIME)
-    : Math.max(0, prevRamp - dt / TURN_RAMP_DROP);
-  snake.turnRamp = ramp;
-
-  const coil = absDiff > COIL_HOLD_DEADZONE_RAD
-    ? Math.min(1, prevCoil + dt / COIL_TIGHTEN_TIME)
-    : Math.max(0, prevCoil - dt / COIL_RELEASE_TIME);
-  snake.coilHold = coil;
-
-  const coilRadius = effMinRadius + (absoluteMinRadius - effMinRadius) * (coil * COIL_TIGHTEN_MAX);
-
-  // 2026-12-07 owner: "turn while boosting is not that accurate" — the old
-  // hardcoded ×1.35 widened the boosting turn circle 35%. BOOST_TURN_RADIUS_MULT
-  // = 1.0 → boost turns exactly as tight as normal speed. Lockstep with
-  // venom-arena-client engine.ts and venom-arena-server moveSnake.
-  const speedRadiusMult = canBoost ? BOOST_TURN_RADIUS_MULT : 1.0;
-  const maxTurn = currentSpeed / (coilRadius * speedRadiusMult);
-  const rampedMaxTurn = maxTurn * (TURN_RAMP_START + (1 - TURN_RAMP_START) * ramp);
-
-  // PHASE-3 JITTER FIX (lockstep with venom-arena-client engine.ts): save the
-  // PRE-tick angle for render interpolation BEFORE the turn is applied. The
-  // old post-turn save made renderPrevAngle === snake.angle always — the
-  // renderer's lerpAngle was a no-op and head rotation snapped at 60Hz while
-  // position glided (the offline "shaking / head tilt-snap" report).
+  // PHASE-3 JITTER FIX (kept): save the PRE-tick angle for render
+  // interpolation BEFORE the turn is applied.
   snake.renderPrevAngle = snake.angle;
-  const clampedTurn = Math.max(-rampedMaxTurn, Math.min(rampedMaxTurn, diff));
+  const clampedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff));
   snake.angle += clampedTurn;
   if (snake.angle > Math.PI) snake.angle -= 2 * Math.PI;
   else if (snake.angle < -Math.PI) snake.angle += 2 * Math.PI;
@@ -800,7 +756,7 @@ function killSnake(snake: Snake, nextFoodId: { value: number }, foods: FoodOrb[]
   // respawning after a while"). Per-orb value grows to keep the full payout.
   // A minimum of 3 orbs keeps every kill worth something.
   const room = ac.foodMaxCount - foods.length;
-  const slotCount = Math.min(maxFood, 500, Math.max(room, 3));
+  const slotCount = Math.min(maxFood, 120, Math.max(room, 3));
   const largeCount = Math.max(1, Math.floor(slotCount * 0.4));
   const medCount = Math.max(1, Math.floor(slotCount * 0.3));
   const smallCount = Math.max(1, slotCount - largeCount - medCount);

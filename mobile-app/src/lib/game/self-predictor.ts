@@ -27,19 +27,23 @@ import { PathBuffer } from './pool';
 import { BASE_SPEED, BOOST_SPEED, SEGMENT_SPACING } from './config';
 
 // ── Server-authoritative movement constants (venom-arena-server mirror) ──
+// NEON SERPENTS TURN MODEL (owner 2026-12-10): the server's radius-cap +
+// ramp/coil steering was replaced by the reference build's mass-based turn
+// rate — max(0.035, 0.11/(1+sqrt(score)/55)) rad per 60Hz tick (the server
+// applies computeTurnRate × 3 per 20Hz tick = identical angular velocity).
+// The old radius constants below are kept only as documentation; they are no
+// longer used by advanceTurn.
 const BOOST_MIN_SCORE = 1;
-const BOOST_TURN_RADIUS_MULT = 1.0;
-const MIN_TURN_RADIUS_BASE = 10;
-const MIN_TURN_RADIUS_PER_BODY_RADIUS = 1.2;
-const MAX_TURN_RADIUS = 60;
-const TURN_RAMP_TIME = 0.3;
-const TURN_RAMP_START = 1.0;
-const TURN_RAMP_DROP = 0.12;
-const COIL_TIGHTEN_TIME = 0.6;
-const COIL_TIGHTEN_MAX = 0.18;
-const COIL_RELEASE_TIME = 0.5;
-const TURN_RAMP_DEADZONE_RAD = 0.05;
-const COIL_HOLD_DEADZONE_RAD = 0.6;
+const _LEGACY_MIN_TURN_RADIUS_BASE = 10;
+const _LEGACY_MIN_TURN_RADIUS_PER_BODY_RADIUS = 1.2;
+const _LEGACY_MAX_TURN_RADIUS = 60;
+
+/** Neon Serpents mass-based turn rate — rad per 60Hz tick. MUST stay in
+ *  lockstep with venom-arena-server/src/lib/snake/config.ts computeTurnRate
+ *  (the server applies it × SPEED_SCALE per 20Hz tick). */
+function computeTurnRate(score: number): number {
+  return Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(score, 0)) / 55));
+}
 
 // ─── Tuning (web parity) ─────────────────────────────────────────────────────
 
@@ -79,14 +83,12 @@ const ANCHOR_AGE_CAP_MS = 200;
 // Synthetic tail cap on hard reset (matches the manager's synthetic-tail cap).
 const RESET_TAIL_MAX_POINTS = 60;
 
-// ─── Pure turn-model helper (mirrors server index.ts moveSnake + web
-// engine.ts moveSnake EXACTLY): radius-capped turn (min radius grows with
-// bodyRadius, capped MAX_TURN_RADIUS), coil tightening over sustained hard
-// turns, TURN_RAMP_START=1.0 (instant authority). Speed is px per 60Hz tick;
-// dt is fixed at 1/60 — the 60Hz × 0.75px instance of the server's
-// 20Hz × 2.25px model (identical real-time angular velocity and geometry).
+// ─── Pure turn-model helper (mirrors server index.ts moveSnake EXACTLY):
+// Neon Serpents mass-based turn-rate cap. Speed is px per 60Hz tick; dt is
+// fixed at 1/60 — the 60Hz instance of the server's 20Hz × computeTurnRate×3
+// model (identical real-time angular velocity and geometry).
 
-interface TurnState { angle: number; turnRamp: number; coilHold: number; bodyRadius: number; }
+interface TurnState { angle: number; turnRamp: number; coilHold: number; bodyRadius: number; score: number; }
 
 function wrapAngle(a: number): number {
   return Math.atan2(Math.sin(a), Math.cos(a));
@@ -101,27 +103,10 @@ function advanceTurn(
   diff = wrapAngle(diff);
 
   const currentSpeed = canBoost ? BOOST_SPEED : BASE_SPEED;
-  const absoluteMinRadius = Math.max(7, st.bodyRadius * 0.7);
-  const minTurnRadius = Math.min(
-    Math.max(MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS * st.bodyRadius),
-    MAX_TURN_RADIUS,
-  );
-  const effMinRadius = Math.max(absoluteMinRadius, minTurnRadius);
+  // Neon Serpents: boosting does NOT widen the turn.
+  const maxTurn = computeTurnRate(st.score);
 
-  const absDiff = Math.abs(diff);
-  st.turnRamp = absDiff > TURN_RAMP_DEADZONE_RAD
-    ? Math.min(1, st.turnRamp + FIXED_DT_S / TURN_RAMP_TIME)
-    : Math.max(0, st.turnRamp - FIXED_DT_S / TURN_RAMP_DROP);
-  st.coilHold = absDiff > COIL_HOLD_DEADZONE_RAD
-    ? Math.min(1, st.coilHold + FIXED_DT_S / COIL_TIGHTEN_TIME)
-    : Math.max(0, st.coilHold - FIXED_DT_S / COIL_RELEASE_TIME);
-
-  const coilRadius = effMinRadius + (absoluteMinRadius - effMinRadius) * (st.coilHold * COIL_TIGHTEN_MAX);
-  const speedRadiusMult = canBoost ? BOOST_TURN_RADIUS_MULT : 1.0;
-  const maxTurn = currentSpeed / (coilRadius * speedRadiusMult);
-  const rampedMaxTurn = maxTurn * (TURN_RAMP_START + (1 - TURN_RAMP_START) * st.turnRamp);
-
-  const clampedTurn = Math.max(-rampedMaxTurn, Math.min(rampedMaxTurn, diff));
+  const clampedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff));
   st.angle += clampedTurn;
   if (st.angle > Math.PI) st.angle -= 2 * Math.PI;
   else if (st.angle < -Math.PI) st.angle += 2 * Math.PI;

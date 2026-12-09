@@ -714,9 +714,11 @@ let extractProgressMap = new Map<string, number>();
         const colorIdx = r.u16v();
         const fFlags = r.u8v();
         let radius: number;
-        if (radiusIdx === 0) radius = 1.5;
-        else if (radiusIdx === 1) radius = 2.0;
-        else radius = 3.0;
+        // NEON SERPENTS: chunky orbs — MUST match server FOOD_RADII_LOOKUP
+        // (venom-arena-server/src/game-server/protocol.ts) and FOOD_RADII.
+        if (radiusIdx === 0) radius = 2.0;
+        else if (radiusIdx === 1) radius = 3.0;
+        else radius = 4.0;
         // FIX OOM: reuse pooled food objects (RemoteSnakeManager.buildFoodArray
         // copies every field off, so mutating in place is safe).
         let f = _foodPool[i];

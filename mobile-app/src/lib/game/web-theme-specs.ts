@@ -10,6 +10,15 @@ import type { WebThemeSpec } from '@/components/BackgroundSwatchPreview';
 
 export const WEB_BG_THEMES: WebThemeSpec[] = [
   {
+    id: 'bg-neon-hex',
+    name: 'Neon Hex',
+    category: 'dark',
+    baseType: 'solid',
+    baseColors: ['#161c22'],
+    pattern: { type: 'hex', rgb: '31,40,48', opacity: 0.85, size: 52, fillRgb: '14,18,22', fillOpacity: 0.85 },
+    accentRgb: '224,42,42',
+  },
+  {
     id: 'bg-classic-dark',
     name: 'Classic Dark',
     category: 'dark',

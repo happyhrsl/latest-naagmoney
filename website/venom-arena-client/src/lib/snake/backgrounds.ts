@@ -10,8 +10,10 @@
 // Readability contract (every theme):
 //   - base stays dark; line-pattern alpha ≤ 0.10 so food / snakes / boosts
 //     remain the brightest elements on screen
-//   - 'bg-classic-dark' reproduces the original #0a0a0f + 6% white grid
-//     pixel-identically and is always the fallback default
+//   - 'bg-neon-hex' (NEON SERPENTS default, owner 2026-12-10) reproduces the
+//     reference build's dark hex-tile floor; 'bg-classic-dark' (the original
+//     #0a0a0f + 6% white grid) stays available and is the safety fallback if
+//     an equipped theme id ever stops resolving.
 //
 // This module is isomorphic: the equip API imports getBackgroundById() for
 // validation, the game render path imports the painters, the shop UI imports
@@ -43,6 +45,9 @@ interface BackgroundPattern {
   /** optional second glow stroke (neon grid) / second star depth */
   glowRgb?: string;
   glowOpacity?: number;
+  /** NEON SERPENTS hex tiles: cell fill tint 'r,g,b' (drawn UNDER the stroke) */
+  fillRgb?: string;
+  fillOpacity?: number;
 }
 
 interface BackgroundBase {
@@ -65,6 +70,8 @@ export interface BackgroundTheme {
   patternStyle: string;
   /** precomputed glow style for neon grids / second star depth */
   patternGlowStyle?: string;
+  /** precomputed cell fill style for filled hex tiles (Neon Serpents floor) */
+  patternFillStyle?: string;
 }
 
 // ─── Catalog ───────────────────────────────────────────────────────────────
@@ -88,6 +95,9 @@ function makeTheme(spec: ThemeSpec): BackgroundTheme {
       `rgba(${spec.accentRgb},0.5)`,
     ],
     patternStyle: `rgba(${spec.pattern.rgb},${spec.pattern.opacity})`,
+    patternFillStyle: spec.pattern.fillRgb !== undefined
+      ? `rgba(${spec.pattern.fillRgb},${spec.pattern.fillOpacity ?? 1})`
+      : undefined,
     patternGlowStyle: spec.pattern.glowRgb
       ? `rgba(${spec.pattern.glowRgb},${spec.pattern.glowOpacity ?? 0.05})`
       : undefined,
@@ -95,6 +105,18 @@ function makeTheme(spec: ThemeSpec): BackgroundTheme {
 }
 
 export const BACKGROUND_THEMES: BackgroundTheme[] = [
+  // ── Neon Serpents default floor (owner 2026-12-10) ──
+  // Faithful port of the reference build's arena: #161c22 base, dark filled
+  // hex tiles (#0e1216 fill, #1f2830 bevel stroke) at the same 26px
+  // circumradius, red boundary ring.
+  makeTheme({
+    id: 'bg-neon-hex',
+    name: 'Neon Hex',
+    category: 'dark',
+    base: { type: 'solid', colors: ['#161c22'] },
+    pattern: { type: 'hex', rgb: '31,40,48', opacity: 0.85, size: 52, fillRgb: '14,18,22', fillOpacity: 0.85 },
+    accentRgb: '224,42,42',
+  }),
   // ── Original Themes (Dark) ──
   makeTheme({
     id: 'bg-classic-dark',
@@ -721,11 +743,40 @@ function drawHexPattern(ctx: CanvasRenderingContext2D, theme: BackgroundTheme, c
   const hStep = R * 1.5;
   if (wStep * camera.zoom < 12) return;
   const dp = dpr();
+  // NEON SERPENTS floor: optional per-cell FILL pass under the outline stroke
+  // (bg-neon-hex fills #0e1216 tiles and strokes #1f2830 bevels).
+  const fillStyle = theme.patternFillStyle;
   withWorldTransform(ctx, camera, viewport, ({ left, right, top, bottom }) => {
     const row0 = Math.floor(top / hStep);
     const row1 = Math.floor(bottom / hStep);
     const colSpan = Math.floor((right - left) / wStep) + 2;
     if ((row1 - row0 + 1) * colSpan > 1600) return; // perf cap when zoomed far out
+    // Precompute the 6 vertex offsets once — same for every cell.
+    const vx: number[] = [], vy: number[] = [];
+    for (let v = 0; v < 6; v++) {
+      const a = (Math.PI / 3) * v;
+      vx.push(R * Math.cos(a));
+      vy.push(R * Math.sin(a));
+    }
+    if (fillStyle) {
+      ctx.fillStyle = fillStyle;
+      ctx.beginPath();
+      for (let row = row0; row <= row1; row++) {
+        const cy = row * hStep;
+        const offset = row & 1 ? wStep / 2 : 0;
+        const col0 = Math.floor((left - offset) / wStep);
+        const col1 = Math.floor((right - offset) / wStep);
+        for (let col = col0; col <= col1; col++) {
+          const cx = col * wStep + offset;
+          for (let v = 0; v < 6; v++) {
+            if (v === 0) ctx.moveTo(cx + vx[0]!, cy + vy[0]!);
+            else ctx.lineTo(cx + vx[v]!, cy + vy[v]!);
+          }
+          ctx.closePath();
+        }
+      }
+      ctx.fill();
+    }
     ctx.strokeStyle = theme.patternStyle;
     ctx.lineWidth = 1 / dp / camera.zoom; // 1 physical pixel
     ctx.beginPath();
@@ -737,11 +788,8 @@ function drawHexPattern(ctx: CanvasRenderingContext2D, theme: BackgroundTheme, c
       for (let col = col0; col <= col1; col++) {
         const cx = col * wStep + offset;
         for (let v = 0; v < 6; v++) {
-          const a = (Math.PI / 3) * v;
-          const vx = cx + R * Math.cos(a);
-          const vy = cy + R * Math.sin(a);
-          if (v === 0) ctx.moveTo(vx, vy);
-          else ctx.lineTo(vx, vy);
+          if (v === 0) ctx.moveTo(cx + vx[0]!, cy + vy[0]!);
+          else ctx.lineTo(cx + vx[v]!, cy + vy[v]!);
         }
         ctx.closePath();
       }

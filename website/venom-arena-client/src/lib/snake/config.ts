@@ -16,15 +16,28 @@ export const ARENA_GRID_SIZE = 100;
 // 2. MOVEMENT — speed, turning, growth, length caps
 // ============================================================================
 
-/** Base movement speed (pixels per tick at 60fps) — 1.25 × 60 = 75 px/s
- *  2026-12-03 owner tuning: "normal 25 px/s, boost 50 px/s" was measured against
- *  a WRONG earlier report (real speed was 96 px/s, not 32). This value applies
- *  the SAME slowdown RATIO the owner asked for (25/32 = 0.78125): 96 → 75 px/s. */
-export const BASE_SPEED = 1.25;
+/** Base movement speed (pixels per tick at 60fps) — 2.4 × 60 = 144 px/s.
+ *  NEON SERPENTS FEEL (owner 2026-12-10): raised from 1.25 (75 px/s) toward the
+ *  reference build's pacing (180 px/s on a comparably-sized viewport). This is
+ *  the 60Hz instance of the server's value (venom-arena-server
+ *  src/lib/snake/config.ts) — keep both in lockstep. */
+export const BASE_SPEED = 2.4;
 
-/** Speed while boosting (pixels per tick at 60fps) — 2.0× base (2.5 × 60 = 150 px/s,
- *  the same ratio the owner asked for: 50/64 = 0.78125 × 192 → 150 px/s). */
-export const BOOST_SPEED = 2.5;
+/** Speed while boosting (pixels per tick at 60fps) — 2.3× base (Neon Serpents
+ *  BOOST_MULT = 2.3): 5.52 × 60 = 331 px/s. Was 2.0× (2.5). */
+export const BOOST_SPEED = 5.52;
+
+/** Neon Serpents mass-based turn rate — rad per 60Hz tick.
+ *  REPLACES the radius-derived turn cap with the reference build's steering
+ *  feel: tight arcs when small, graceful sweeping arcs when huge, and boosting
+ *  NEVER widens the turn. The server applies computeTurnRate(score) × 3 per
+ *  20Hz tick — identical real-time angular velocity. Lockstep with:
+ *  venom-arena-server/src/game-server/index.ts moveSnake (20Hz × 3),
+ *  mobile-app/src/lib/offline/engine.ts moveSnake (60Hz),
+ *  mobile-app/src/lib/game/self-predictor.ts advanceTurn (60Hz). */
+export function computeTurnRate(score: number): number {
+  return Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(score, 0)) / 55));
+}
 
 /** Genre-standard MINIMUM TURN RADIUS (world px) — the tightest circle any
  *  snake can hold, at ANY speed. The per-tick turn cap is derived FROM this
@@ -114,8 +127,10 @@ export const FOOD_SPAWN_WEIGHTS: [number, number, number] = [0.93, 0.04, 0.03];
 /** Point values for [small, medium, large] food */
 export const FOOD_VALUES: [number, number, number] = [1, 3, 5];
 
-/** Visual radii for [small, medium, large] food — reduced for cleaner look */
-export const FOOD_RADII: [number, number, number] = [1.5, 2, 3];
+/** Visual radii for [small, medium, large] food — Neon Serpents chunky orbs
+ *  (was [1.5, 2, 3]). MUST stay in lockstep with the server FOOD_RADII and
+ *  the wire-format lookups (game-socket.ts decode, app protocol.ts). */
+export const FOOD_RADII: [number, number, number] = [2, 3, 4];
 
 // ============================================================================
 // FOOD COLORS — 10-color vibrant palette (slither.io style)
@@ -243,8 +258,10 @@ export const SPATIAL_CELL_SIZE = 100;
 // 5. BOOST — drop interval, prerequisites, speed multiplier
 // ============================================================================
 
-/** Milliseconds between boost food drops (~12.5 per second). */
-export const BOOST_DROP_INTERVAL = 80;
+/** Milliseconds between boost food drops — Neon Serpents drops every 11 ticks
+ *  at 60Hz (≈183ms); 160ms is the closest 10ms-granular value (matches the
+ *  server + mobile offline tuning). */
+export const BOOST_DROP_INTERVAL = 160;
 
 /** Number of food orbs to drop per boost interval.
  *  1 drop × 80ms ≈ 12.5 food/sec. */
@@ -399,8 +416,10 @@ export const LEGENDARY_GLOW_SIZE = 16;
 // ============================================================================
 
 /** Pull zone: food within (snake head radius + this) pixels of head center gets
- *  attracted. Set to 0 to disable magnetic pull physics (static food). */
-export const FOOD_MAGNET_PULL_RADIUS = 0;
+ *  attracted. NEON SERPENTS FEEL (owner 2026-12-10): re-enabled at 70 — the
+ *  reference build eats with reach = snakeRadius + 70, so orbs visibly FLY
+ *  into your head. Set to 0 to disable magnetic pull physics (static food). */
+export const FOOD_MAGNET_PULL_RADIUS = 70;
 
 /** Death zone: food within (snake head radius + this) pixels is eaten instantly.
  *  12px = generous contact eating boundary matching Slither.io mechanics:
@@ -473,13 +492,13 @@ const ARENA_EASY = buildArenaConfig({
   // graze them. Identical across ALL tiers (owner: food is never a difficulty
   // lever — only bots/map/AI are).
   foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 800,
+  foodDensityTarget: 2400,
   foodVisibleRadius: 4000,
   foodRespawnBatch: 150,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 16000,
+  initialFoodTarget: 48000,
   mapFoodGridSize: 4000,
-  mapFoodTargetPerCell: 500,
+  mapFoodTargetPerCell: 1500,
   mapFoodSpawnPerCell: 500,
   mapFoodSpawnBatch: 400,
 
@@ -536,13 +555,13 @@ const ARENA_MEDIUM = buildArenaConfig({
   // Food: Task 35 Fix 5 — FULL parity with easy (owner directive: food count
   // and refill speed are the same in every mode; only map size differs).
   foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 800,
+  foodDensityTarget: 2400,
   foodVisibleRadius: 4000,
   foodRespawnBatch: 150,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 16000,
+  initialFoodTarget: 48000,
   mapFoodGridSize: 4000,
-  mapFoodTargetPerCell: 500,
+  mapFoodTargetPerCell: 1500,
   mapFoodSpawnPerCell: 500,
   mapFoodSpawnBatch: 400,
 
@@ -596,13 +615,13 @@ const ARENA_HARD = buildArenaConfig({
   // Food: IDENTICAL to easy (seed 60K, 300/cell, density 3000 @ 4000px) + NO CAP
   // Task 35 Fix 4: same raised refill rates as every other tier.
   foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 800,
+  foodDensityTarget: 2400,
   foodVisibleRadius: 4000,
   foodRespawnBatch: 150,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 16000,
+  initialFoodTarget: 48000,
   mapFoodGridSize: 3500,
-  mapFoodTargetPerCell: 500,
+  mapFoodTargetPerCell: 1500,
   mapFoodSpawnPerCell: 500,
   mapFoodSpawnBatch: 400,
 

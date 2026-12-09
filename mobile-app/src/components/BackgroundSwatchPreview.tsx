@@ -36,6 +36,9 @@ export interface WebPatternSpec {
   glowRgb?: string;
   glowOpacity?: number;
   size?: number;
+  /** NEON SERPENTS hex tiles: cell fill tint 'r,g,b' (drawn UNDER the stroke) */
+  fillRgb?: string;
+  fillOpacity?: number;
 }
 
 export interface WebThemeSpec {
@@ -215,7 +218,16 @@ function buildSwatchPaths(theme: WebThemeSpec, w: number, h: number) {
             path.close();
           }
         }
-        lines.push({ path: path.build(), color: patternStyle, width: 1 / dp / zoom });
+        // NEON SERPENTS: cell fill under the bevel stroke (WYSIWYG parity
+        // with the live bg-neon-hex floor).
+        const skPath = path.build();
+        if (p.fillRgb) {
+          fills.push({
+            path: skPath,
+            color: `rgba(${p.fillRgb},${p.fillOpacity ?? 1})`,
+          });
+        }
+        lines.push({ path: skPath, color: patternStyle, width: 1 / dp / zoom });
       }
       break;
     }

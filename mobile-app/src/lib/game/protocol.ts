@@ -403,7 +403,9 @@ export function buildMySkinMsg(skinId: string, skinData: CustomSkinWire): ArrayB
 // Star record (15B): [f32 x][f32 y][f32 value][u16 id][u8 radius]
 // Minimap record (7B): [i16 x][i16 y][u16 score][u8 flags] (coords ÷32767×boundaryRadius)
 
-export const FOOD_RADII_LOOKUP = [1.5, 2.0, 3.0] as const;
+// NEON SERPENTS: chunky orbs — MUST match server FOOD_RADII_LOOKUP
+// (venom-arena-server/src/game-server/protocol.ts) and FOOD_RADII.
+export const FOOD_RADII_LOOKUP = [2.0, 3.0, 4.0] as const;
 
 /** Monotonic monotonic clock — mirrors performance.now() on the web. */
 export function nowMs(): number {
@@ -566,9 +568,10 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
         const colorIdx = r.u16v();
         const fFlags = r.u8v();
         let radius: number;
-        if (radiusIdx === 0) radius = 1.5;
-        else if (radiusIdx === 1) radius = 2.0;
-        else radius = 3.0;
+        // NEON SERPENTS: chunky orbs — match server FOOD_RADII_LOOKUP.
+        if (radiusIdx === 0) radius = 2.0;
+        else if (radiusIdx === 1) radius = 3.0;
+        else radius = 4.0;
         let f = _foodPool[i];
         if (!f) {
           f = { x: 0, y: 0, r: 0, color: '', m: false };

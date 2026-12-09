@@ -22,6 +22,7 @@ import { getWebTypeface } from '@/game/skia-web-typefaces';
 import {
   fillPaint,
   strokePaint,
+  additiveFillPaint,
   labelFont,
   measureTextCached,
 } from '@/lib/game/snake-paints';
@@ -242,9 +243,33 @@ export class SkiaOfflineRenderer {
       if (arr.length === 0) continue;
       const paint = fillPaint(color);
       const border = strokePaint(borderForFoodColor(color), borderWidth);
+      // NEON SERPENTS (owner 2026-12-10): additive 3-layer glow per orb —
+      // halo 2.8r α.16 + mid glow 1.9r α.34 + white specular dot, with the
+      // reference build's breathing pulse (web renderer.ts orbSprite parity).
+      const halo = additiveFillPaint(color, 0.16);
+      const mid = additiveFillPaint(color, 0.34);
       for (let j = 0; j < arr.length; j += 3) {
-        canvas.drawCircle(arr[j], arr[j + 1], arr[j + 2], paint);
-        canvas.drawCircle(arr[j], arr[j + 1], arr[j + 2], border);
+        const sx = arr[j]!;
+        const sy = arr[j + 1]!;
+        const r = arr[j + 2]!;
+        if (r >= 2) {
+          const pulse = 1 + 0.07 * Math.sin(timeMs * 0.004 + sx * 0.05 + sy * 0.03);
+          canvas.drawCircle(sx, sy, r * 2.8 * pulse, halo);
+          canvas.drawCircle(sx, sy, r * 1.9 * pulse, mid);
+        }
+        canvas.drawCircle(sx, sy, r * 1.1, paint);
+        canvas.drawCircle(sx, sy, r * 1.1, border);
+      }
+    }
+    // White specular dots (one cached paint, batched after all cores).
+    {
+      const spec = fillPaint('#ffffff', 0.85);
+      for (const arr of buckets.values()) {
+        for (let j = 0; j < arr.length; j += 3) {
+          const r = arr[j + 2]!;
+          if (r < 2) continue;
+          canvas.drawCircle(arr[j]! - r * 0.18, arr[j + 1]! - r * 0.18, r * 0.5, spec);
+        }
       }
     }
 

@@ -167,7 +167,8 @@ const BOT_PULL_STRENGTH = 0.55; // V4: was 0.8 — gentler pull = fewer funnel c
 // Fraction of bots FORBIDDEN from boosting, rolled once per bot at creation
 // and hard-gated in getBotBoost(). The remaining 5% keep the full burst-pace
 // AI so the arena still has visible sprinters.
-export const BOT_NO_BOOST_FRACTION = 0.95;
+// NEON SERPENTS FEEL (owner 2026-12-10): half the bots boost (was 5%).
+export const BOT_NO_BOOST_FRACTION = 0.5;
 
 // ── CLUMSY TIER (owner directive 2026-12-04: "make it just 5 px .. i will try
 // if this works", + "think what more needed to be done") ──
@@ -3489,7 +3490,7 @@ export function spawnBots(
 //     the residual overlap risk.
 // The 60s respawn rule itself is unchanged (BOT_RESPAWN_DELAY_MS below and
 // the steady-state queue branch).
-const BOT_RESPAWN_DELAY_MS = 60_000;
+const BOT_RESPAWN_DELAY_MS = 20_000;
 
 interface DeadBotRecord {
   type: BotType;
