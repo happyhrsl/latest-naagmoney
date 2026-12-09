@@ -20,8 +20,8 @@ import {
   TURN_RAMP_TIME, TURN_RAMP_START, TURN_RAMP_DROP,
   COIL_TIGHTEN_TIME, COIL_TIGHTEN_MAX, COIL_RELEASE_TIME,
 } from '../src/lib/offline/config';
-import * as webCfg from '../../NMVA/website/venom-arena-client/src/lib/snake/config';
-import * as serverCfg from '../../NMVA/website/venom-arena-server/src/lib/snake/config';
+import * as webCfg from '../../website/venom-arena-client/src/lib/snake/config';
+import * as serverCfg from '../../website/venom-arena-server/src/lib/snake/config';
 import { createInitialState, gameTick } from '../src/lib/offline/engine';
 import { PathBuffer } from '../src/lib/offline/pool';
 import {

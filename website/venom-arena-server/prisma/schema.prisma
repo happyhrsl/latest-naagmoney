@@ -68,7 +68,7 @@ model Player {
   currentDeath    String   @default("death-default")
   currentFlag     String?
   currentBanner   String?
-  currentBackground String @default("bg-classic-dark") // arena background theme id
+  currentBackground String @default("bg-neon-hex")    // arena background theme id (Neon Serpents default floor, owner 2026-12-10)
   customSkins     String   @default("[]") // JSON array of named custom skin configs (max 5)
 
   // Mobile control scheme — cloud-synced account preference (mirrors the

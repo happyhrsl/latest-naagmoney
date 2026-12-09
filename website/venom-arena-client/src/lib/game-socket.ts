@@ -1155,6 +1155,22 @@ let extractProgressMap = new Map<string, number>();
           : `${proto}//${serverHost}:${gamePort}`;
       }
       if (server.port) savedGamePort = gamePort;
+      // SANDBOX/LOOPBACK GUARD (same as the connect() flow): on a loopback
+      // browser the allocator's gateway URL cannot work — use the direct
+      // ws://127.0.0.1:<port> dev branch instead. On an http: page, downgrade
+      // a same-host wss: URL to ws:.
+      if (typeof window !== 'undefined') {
+        const pageHost = window.location.hostname;
+        const browserIsLoopback = pageHost === 'localhost' || pageHost === '127.0.0.1';
+        if (browserIsLoopback) {
+          savedWsUrl = '';
+        } else if (window.location.protocol === 'http:' && savedWsUrl.startsWith('wss:')) {
+          try {
+            const u = new URL(savedWsUrl);
+            if (u.hostname === pageHost) savedWsUrl = `ws:${savedWsUrl.slice(4)}`;
+          } catch { /* keep original */ }
+        }
+      }
       console.log(`[GameSocket] Reconnect fleet refresh -> ${savedWsUrl || 'unchanged'}`);
     } catch {
       // Keep the last known route; the subsequent connection attempt can still
@@ -1530,6 +1546,30 @@ let extractProgressMap = new Map<string, number>();
         }
 
         console.log(`[GameSocket] Fleet routing: region=${playerRegion} host=${serverHost} port=${gamePort} -> WS: ${savedWsUrl}`);
+
+        // SANDBOX/LOOPBACK GUARD (Neon merge 2026-12-10): the fleet allocator
+        // returns a same-origin XTransformPort URL with the wss: scheme
+        // (tls:true) because the production/preview gateway serves HTTPS.
+        // When the BROWSER itself is on loopback (true local dev inside the
+        // dev sandbox), that URL cannot work — the sandbox has no internal
+        // gateway routing and the page is plain HTTP — so clear savedWsUrl
+        // and let createWsConnection() fall back to its ws://127.0.0.1:PORT
+        // direct branch. When the page is served over http: (dev), also
+        // downgrade a same-host wss: URL to ws: (mixed-scheme guard).
+        // Production (https page, https gateway) is untouched.
+        if (typeof window !== 'undefined' && savedWsUrl) {
+          const pageHost = window.location.hostname;
+          const browserIsLoopback = pageHost === 'localhost' || pageHost === '127.0.0.1';
+          if (browserIsLoopback) {
+            savedWsUrl = ''; // direct ws://127.0.0.1:<port> branch in createWsConnection
+            console.log('[GameSocket] Loopback browser — using direct dev WS endpoint');
+          } else if (window.location.protocol === 'http:' && savedWsUrl.startsWith('wss:')) {
+            try {
+              const u = new URL(savedWsUrl);
+              if (u.hostname === pageHost) savedWsUrl = `ws:${savedWsUrl.slice(4)}`;
+            } catch { /* keep original */ }
+          }
+        }
 
         // 2. Ensure local development server is running if on loopback
         let serverJustStarted = false;
