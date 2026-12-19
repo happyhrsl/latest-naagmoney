@@ -244,6 +244,9 @@ export interface ShopSnakePreviewProps {
    *  gallery/inventory keep the site's 320×80 space. */
   canvasW?: number;
   canvasH?: number;
+  /** Web GameSnakePreview `economy` — flat #0e0e14 bg + dpr 1 (shop card
+   *  thumbnails). NeonSkinCard passes true; lab/hero previews omit it. */
+  economy?: boolean;
 }
 
 /**
@@ -260,6 +263,9 @@ export function ShopSnakePreview(props: ShopSnakePreviewProps) {
       skin: neonSkin,
       canvasW: props.canvasW,
       canvasH: props.canvasH,
+      economy: props.economy,
+      scale: props.scale,
+      speed: props.speed,
     });
   }
   return createElement(ClassicSnakePreview, props);
@@ -268,6 +274,37 @@ export function ShopSnakePreview(props: ShopSnakePreviewProps) {
 /** Web GameSnakePreview economy cadence: shop card thumbnails redraw at
  *  ~18fps (55ms min interval, game-snake-preview.tsx:282). */
 const NEON_PREVIEW_MIN_INTERVAL_MS = 55;
+
+// Shared rAF coordinator for ALL neon card previews (website
+// game-snake-preview.tsx:83-110 _previewSubs pattern) — N visible cards cost
+// ONE rAF loop, and off-screen cards (IO-gated) never tick.
+const _neonSubs = new Set<(ts: number) => void>();
+let _neonRafId = 0;
+
+function runSharedNeonFrame(ts: number): void {
+  _neonRafId = 0;
+  if (_neonSubs.size > 0) {
+    for (const cb of _neonSubs) cb(ts);
+  }
+  if (_neonSubs.size > 0) {
+    _neonRafId = requestAnimationFrame(runSharedNeonFrame);
+  }
+}
+
+function subscribeNeonLoop(cb: (ts: number) => void): void {
+  _neonSubs.add(cb);
+  if (!_neonRafId) {
+    _neonRafId = requestAnimationFrame(runSharedNeonFrame);
+  }
+}
+
+function unsubscribeNeonLoop(cb: (ts: number) => void): void {
+  _neonSubs.delete(cb);
+  if (_neonSubs.size === 0 && _neonRafId) {
+    cancelAnimationFrame(_neonRafId);
+    _neonRafId = 0;
+  }
+}
 
 /**
  * Neon skin canvas (web-export path) — S2's drawNeonSkinPreviewToCanvas
@@ -280,10 +317,19 @@ export function NeonSkinPreviewCanvas({
   skin,
   canvasW,
   canvasH,
+  economy,
+  scale,
+  speed,
 }: {
   skin: NeonSkinDef;
   canvasW?: number;
   canvasH?: number;
+  /** Web GameSnakePreview economy (flat bg + dpr 1) — shop cards pass true. */
+  economy?: boolean;
+  /** Web GameSnakePreview scale (NeonSkinCard passes 0.8; default 1). */
+  scale?: number;
+  /** Web GameSnakePreview speed (NeonSkinCard passes 1.2; default 1.2). */
+  speed?: number;
 }) {
   const W = canvasW ?? 320;
   const H = canvasH ?? 80;
@@ -300,53 +346,55 @@ export function NeonSkinPreviewCanvas({
     c.width = Math.max(1, Math.round(W * dpr));
     c.height = Math.max(1, Math.round(H * dpr));
 
-    // WEB EXPORT (sandbox preview / expo web): STATIC preview frames.
+    // WEB EXPORT — ANIMATED, IO-GATED (website parity, re-enabled 2026-12-19).
     //
-    // The native app animates every card (Skia, GPU — full web parity on
-    // device). The web export, however, rasterizes these canvases in
-    // SOFTWARE when previewed in headless/low-GPU browsers: 48 animated
-    // 320×80 neon previews (44-segment shadowed draws × 18fps) starve the
-    // rasterizer and crash the renderer tab. The website survives the same
-    // load on GPU-accelerated browsers only.
-    //
-    // So on web each card paints ONE correct frame immediately, and repaints
-    // on visibility re-enter (scroll) — correct-looking, stable everywhere.
-    // The animation loop below is kept for a future GPU-gated re-enable.
-    // WEB EXPORT (sandbox preview / expo web): IO-GATED STATIC FRAMES.
-    //
-    // The native app animates every card continuously (Skia GPU — full web
-    // parity on device). On the web export each card paints ONE correct
-    // frame when it becomes visible (IntersectionObserver — the website's
-    // own gate, game-snake-preview.tsx:394) and repaints on scroll re-enter.
-    //
-    // Why not a continuous loop here: in software-rasterized browsers
-    // (headless/SwiftShader) a premium skin's texture sheet build is a
-    // multi-second synchronous block — mounting 48 cards un-gated in one
-    // commit freezes the renderer for minutes. Gating to VISIBLE cards only
-    // (5-10 on screen) bounds the first-frame cost exactly like the website
-    // does, and thumbnails stay correct-looking.
-    const paintIfVisible = (): void => {
+    // The website's GameSnakePreview animates every card through a SHARED rAF
+    // loop, gated by IntersectionObserver to visible cards only, at the
+    // economy cadence (~18fps / 55ms min interval). The previous port painted
+    // ONE static frame per visibility-enter ("software rasterizer" concern);
+    // the user report "previews don't move like the website" is exactly that.
+    // The shared loop + IO gate + 55ms throttle bounds the cost to the 5-10
+    // cards actually on screen — the same bound the website lives with.
+    let visible = false;
+    let lastDrawMs = 0;
+    const drawTick = (ts: number, force = false): void => {
       if (!runningRef.current) return;
-      drawNeonSkinPreviewToCanvas(c, skin, performance.now());
+      if (!force && ts - lastDrawMs < NEON_PREVIEW_MIN_INTERVAL_MS) return;
+      lastDrawMs = ts;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      drawNeonSkinPreviewToCanvas(c, skin, performance.now(), { economy, scale, speed });
+    };
+    const tickCb = (ts: number): void => {
+      if (visible) drawTick(ts, false);
     };
 
-    let isVisible = false;
     const observer =
       typeof IntersectionObserver === 'function'
         ? new IntersectionObserver(
             (entries) => {
               const nowVisible = entries.some((e) => e.isIntersecting);
-              if (nowVisible && !isVisible) paintIfVisible();
-              isVisible = nowVisible;
+              if (nowVisible === visible) return;
+              visible = nowVisible;
+              if (visible) {
+                drawTick(performance.now(), true);
+                subscribeNeonLoop(tickCb);
+              } else {
+                unsubscribeNeonLoop(tickCb);
+              }
             },
-            { threshold: 0.0 },
+            { rootMargin: '80px', threshold: 0.0 },
           )
         : null;
     if (observer) observer.observe(c);
-    else paintIfVisible(); // no IO support → draw immediately
+    else {
+      // no IO support → animate immediately (draw first frame now)
+      drawTick(performance.now(), true);
+      subscribeNeonLoop(tickCb);
+    }
 
     return () => {
       runningRef.current = false;
+      unsubscribeNeonLoop(tickCb);
       observer?.disconnect();
     };
   }, [skin, W, H]);

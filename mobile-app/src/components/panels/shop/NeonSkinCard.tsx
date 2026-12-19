@@ -152,6 +152,7 @@ export function NeonSkinCard({
             segments={20}
             speed={1.2}
             scale={0.8}
+            economy={true}
             visEntry={visEntry.handle}
           />
         </View>

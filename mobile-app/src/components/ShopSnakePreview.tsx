@@ -292,6 +292,9 @@ export interface ShopSnakePreviewProps {
   /** Canvas attribute size — web-only (native Skia sizes from onLayout). */
   canvasW?: number;
   canvasH?: number;
+  /** Web GameSnakePreview `economy` (flat bg + dpr 1 on web cards). Native
+   *  Skia pipeline reads it for the background style parity. */
+  economy?: boolean;
   /** SHOP-PERF FIX (2026-12-02): web-parity visibility gate — when the host
    *  card scrolls off-screen the loop keeps ALIVE but skips ALL sim + draw
    *  work (web game-snake-preview.tsx:394 "pause rAF when off-screen — huge

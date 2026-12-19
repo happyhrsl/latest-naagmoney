@@ -107,6 +107,11 @@ echo "    copied: $(find "$OUT/assets/node_modules" -name '*.ttf' 2>/dev/null | 
 # Website favicon — expo export regenerates it from assets/favicon.png;
 # the web's exact /favicon.ico (md5 62e928cb98ec2f8e7ad54985b8db73ba) wins.
 WEBSITE_FAVICON="$ROOT/website-source/venom-arena-client/public/favicon.ico"
+if [ ! -f "$WEBSITE_FAVICON" ]; then
+  # website-source/ mirror was removed (149MB cleanup) — the unified repo's
+  # website/ workspace carries the same favicon.ico.
+  WEBSITE_FAVICON="$ROOT/../website/venom-arena-client/public/favicon.ico"
+fi
 if [ -f "$WEBSITE_FAVICON" ]; then
   cp "$WEBSITE_FAVICON" "$OUT/favicon.ico"
   echo "  favicon: restored from the website source mirror"
