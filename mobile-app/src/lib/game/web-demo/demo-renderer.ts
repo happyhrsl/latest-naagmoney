@@ -181,35 +181,43 @@ function spinePath(ctx: Ctx2D, segs: Pt[]): void {
 }
 
 function drawGlow(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef, time: number, boosting?: boolean): void {
-  const g = skin.glow;
-  if (!g) return;
-  // GLOW ONLY WHEN BOOSTING (2026-09-14 fix): premium skins had an always-on
-  // spine glow that made them look different from free skins (which only glow
-  // on boost). Now the glow is a boost-only effect, matching free skin behavior.
-  // The skin's pattern + trail + body palette still make it look premium.
   if (!boosting) return;
-  const pulse = 1 + (g.pulse || 0) * Math.sin(time * 3.1);
-  const st = (g.strength || 0.6) * pulse;
+  const g = skin.glow;
+  const glowColor = g?.color || (skin.palette && skin.palette[0]) || '#67e8f9';
+  const pulse = 1 + (g?.pulse || 0.22) * Math.sin(time * 5.0);
+  const st = Math.max(0.7, g?.strength || 0.75) * pulse;
   ctx.save();
   ctx.globalCompositeOperation = 'lighter';
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   spinePath(ctx, segs);
-  ctx.lineWidth = radii[0] * 4.2;
-  ctx.strokeStyle = withAlpha(g.color, 0.09 * st);
+  ctx.lineWidth = radii[0] * 3.6;
+  ctx.strokeStyle = withAlpha(glowColor, 0.13 * st);
   ctx.stroke();
   spinePath(ctx, segs);
-  ctx.lineWidth = radii[0] * 2.4;
-  ctx.strokeStyle = withAlpha(g.color, 0.16 * st);
+  ctx.lineWidth = radii[0] * 2.2;
+  ctx.strokeStyle = withAlpha(glowColor, 0.22 * st);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawBody(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef, time: number = 0): void {
+function drawBody(
+  ctx: Ctx2D,
+  segs: Pt[],
+  radii: number[],
+  skin: DemoSkinDef,
+  time: number = 0,
+  overlapAlpha?: (wx: number, wy: number, wr: number) => number,
+): void {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const n = segs.length;
+  let lastAlpha = 1;
   for (let i = 0; i < n - 1; i++) {
+    if (overlapAlpha && ((i & 1) === 0 || i <= 4)) {
+      lastAlpha = overlapAlpha(segs[i].x, segs[i].y, radii[i]);
+    }
+    ctx.globalAlpha = lastAlpha;
     ctx.beginPath();
     ctx.moveTo(segs[i].x, segs[i].y);
     ctx.lineTo(segs[i + 1].x, segs[i + 1].y);
@@ -223,6 +231,7 @@ function drawBody(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef, ti
   ctx.strokeStyle = 'rgba(0,0,0,0.15)';
   ctx.lineWidth = 1;
   for (let j = 2; j < n - 1; j += 2) {
+    if (overlapAlpha) ctx.globalAlpha = overlapAlpha(segs[j].x, segs[j].y, radii[j]);
     const tg = tangent(segs, j);
     const nx = -tg[1];
     const ny = tg[0];
@@ -233,6 +242,7 @@ function drawBody(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef, ti
     ctx.quadraticCurveTo(segs[j].x - tg[0] * r * 0.55, segs[j].y - tg[1] * r * 0.55, segs[j].x + nx * r, segs[j].y + ny * r);
     ctx.stroke();
   }
+  ctx.globalAlpha = 1;
 }
 
 function tangent(segs: Pt[], i: number): [number, number] {
@@ -2222,12 +2232,21 @@ function drawPattern(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef,
   ctx.globalCompositeOperation = 'source-over';
 }
 
-function drawHead(ctx: Ctx2D, segs: Pt[], radii: number[], skin: DemoSkinDef, time: number, skipEyes?: boolean): void {
+function drawHead(
+  ctx: Ctx2D,
+  segs: Pt[],
+  radii: number[],
+  skin: DemoSkinDef,
+  time: number,
+  skipEyes?: boolean,
+  overlapAlpha?: (wx: number, wy: number, wr: number) => number,
+): void {
   const h = segs[0];
   const tg = tangent(segs, 0);
   const nx = -tg[1], ny = tg[0];
   const r = radii[0] * 1.14;
   ctx.save();
+  if (overlapAlpha) ctx.globalAlpha = overlapAlpha(h.x, h.y, radii[0]);
   ctx.beginPath();
   ctx.ellipse(h.x, h.y, r * 1.18, r, Math.atan2(tg[1], tg[0]), 0, TAU);
   ctx.fillStyle = skin.hueCycle ? hueRotated(colAt(skin, 0), hueCycleDeg(skin, time, 0)) : colAt(skin, 0);
@@ -2784,6 +2803,7 @@ export function drawDemoSnakeWorld(
   oy: number,
   skipEyes?: boolean,
   boosting?: boolean,
+  overlapAlpha?: (wx: number, wy: number, wr: number) => number,
 ): void {
   const tail = segs[segs.length - 1] || segs[0];
   spawnDemoTrail(fx, skin, dt, tail, radii[radii.length - 1] || 2);
@@ -2794,9 +2814,9 @@ export function drawDemoSnakeWorld(
   ctx.scale(zoom, zoom);
   drawParts(ctx, fx);
   drawGlow(ctx, segs, radii, skin, timeSec, boosting);
-  drawBody(ctx, segs, radii, skin, timeSec);
+  drawBody(ctx, segs, radii, skin, timeSec, overlapAlpha);
   drawPattern(ctx, segs, radii, skin, timeSec);
-  drawHead(ctx, segs, radii, skin, timeSec, skipEyes);
+  drawHead(ctx, segs, radii, skin, timeSec, skipEyes, overlapAlpha);
   drawExtra(ctx, segs, radii, skin, timeSec);
   ctx.restore();
   ctx.globalCompositeOperation = 'source-over';

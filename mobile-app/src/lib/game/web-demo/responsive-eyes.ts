@@ -1,12 +1,32 @@
 // ============================================================================
-// responsive-eyes.ts — VERBATIM copy of the website's drawResponsiveEyes
-// (venom-arena-client/src/components/game/render-snake-atlas.tsx:2028-2213
-// + the pupilSmoothMap module state at :448). Kept byte-identical so the
-// shop previews' blink/pupil behavior matches gameplay exactly.
+// responsive-eyes.ts — VERBATIM copy of the website's CURRENT drawResponsiveEyes
+// (venom-arena-client/src/components/game/render-snake-atlas.tsx :1483-1680
+// — frame-delta eye clock + pupilSmoothMap module state at :609).
+// Re-synced 2026-12-19 from the website's live HEAD so shop previews' blink /
+// pupil behavior matches the site exactly (the previous copy was the OLD
+// pre-dt-factor version — 87 lines of drift).
 // DO NOT hand-edit — if the website changes, re-copy.
 // ============================================================================
 
 const pupilSmoothMap: Map<string, { shiftX: number; shiftY: number; prevAngle: number; angleReady: boolean; smoothAngle: number; prevSmoothAngle: number }> = new Map();
+
+/** Frame-delta clock for the eye smoothing (advanced once per render frame —
+ *  every snake of the same frame passes the same `time`, so the first eye of
+ *  the frame measures the real dt and the rest reuse it). */
+let _eyeClockLastTime = 0;
+let _eyeClockDt = 1 / 60;
+
+function getEyeDtFactor(time?: number): number {
+  if (time && Number.isFinite(time)) {
+    if (time !== _eyeClockLastTime) {
+      const dt = (time - _eyeClockLastTime) / 1000;
+      _eyeClockDt = dt > 0 && Number.isFinite(dt) ? Math.max(1 / 240, Math.min(0.05, dt)) : 1 / 60;
+      _eyeClockLastTime = time;
+    }
+    return _eyeClockDt * 60;
+  }
+  return 1;
+}
 
 export function drawResponsiveEyes(
   ctx: CanvasRenderingContext2D,
@@ -25,6 +45,12 @@ export function drawResponsiveEyes(
   let pupilRadius = eyeRadius * 0.52;
   const maxShift = eyeRadius * 0.85;
 
+  const dtF = getEyeDtFactor(time);
+  const kSmooth = 1 - Math.pow(1 - 0.50, dtF);
+  const kShiftOut = 1 - Math.pow(1 - 0.55, dtF);
+  const kShiftBack = 1 - Math.pow(1 - 0.25, dtF);
+  const dampFactor = Math.pow(0.95, dtF);
+
   // ── SMOOTHING STATE (per-snake, keyed by snake ID) ──
   let smooth = pupilSmoothMap.get(snakeId);
   if (!smooth) {
@@ -38,7 +64,7 @@ export function drawResponsiveEyes(
   let angDiff = moveAngle - smooth.smoothAngle;
   while (angDiff > Math.PI) angDiff -= 2 * Math.PI;
   while (angDiff < -Math.PI) angDiff += 2 * Math.PI;
-  smooth.smoothAngle += angDiff * 0.35;
+  smooth.smoothAngle += angDiff * kSmooth;
   const smoothMoveAngle = smooth.smoothAngle;
   const perpAngle = smoothMoveAngle + Math.PI / 2;
   const eyeForward = headRadius * 0.32;
@@ -84,29 +110,24 @@ export function drawResponsiveEyes(
   let deltaAngle = targetAngle - smoothMoveAngle;
   while (deltaAngle > Math.PI) deltaAngle -= 2 * Math.PI;
   while (deltaAngle < -Math.PI) deltaAngle += 2 * Math.PI;
-  const absDelta = Math.abs(deltaAngle);
+  // Clamp relative look angle to front hemisphere [-1.35, 1.35] so 180° left-right
+  // sweeps look cleanly side-to-side rather than rolling pupils back into the neck.
+  const clampedDelta = Math.max(-1.35, Math.min(1.35, deltaAngle));
+  const absClamped = Math.abs(clampedDelta);
   const absVel = Math.abs(angVel);
+  const lookDir = absClamped < 0.02
+    ? smoothMoveAngle
+    : smoothMoveAngle + clampedDelta;
 
-  // Look direction: use the full target direction (circular!), default to forward when idle
-  const lookDir = absDelta < 0.06
-    ? smoothMoveAngle    // idle → look forward
-    : targetAngle;      // steering → look toward where we're going
-
-  // Magnitude: combine steering delta with angular velocity
-  // Angular velocity keeps the shift alive during sustained turns
-  // Threshold 0.060 calibrated for BASE_TURN_RATE=0.120 (half the max rate
-  // gives ~50% contribution at moderate turns — responsive without saturation).
   const angVelContrib = Math.min(1, absVel / 0.060);
-  const deltaContrib = Math.min(1, absDelta / (Math.PI / 2.5));
+  const deltaContrib = Math.min(1, absClamped / 1.1);
   const combinedMag = Math.min(1, Math.max(deltaContrib, angVelContrib * 0.75));
 
-  // Deadzone: don't shift for tiny inputs
-  const DEADZONE = 0.08;
+  const DEADZONE = 0.02;
   const shiftRatio = combinedMag < DEADZONE ? 0
     : Math.min(1, (combinedMag - DEADZONE) / (1 - DEADZONE));
   const pupilShift = maxShift * shiftRatio;
 
-  // Target offset in world space (circular — any angle!)
   const targetShiftX = Math.cos(lookDir) * pupilShift;
   const targetShiftY = Math.sin(lookDir) * pupilShift;
 
@@ -118,16 +139,16 @@ export function drawResponsiveEyes(
   const targetDist = Math.sqrt(targetShiftX * targetShiftX + targetShiftY * targetShiftY);
   const currentDist = Math.sqrt(smooth.shiftX * smooth.shiftX + smooth.shiftY * smooth.shiftY);
   const isReturning = targetDist < currentDist;
-  const LERP_OUT = 0.18;
-  const LERP_BACK = 0.06;
+  const LERP_OUT = kShiftOut;
+  const LERP_BACK = kShiftBack;
   const lerpSpeed = isReturning ? LERP_BACK : LERP_OUT;
   smooth.shiftX += (targetShiftX - smooth.shiftX) * lerpSpeed;
   smooth.shiftY += (targetShiftY - smooth.shiftY) * lerpSpeed;
 
   // Tiny damping to prevent drift: gently pull toward zero when very close
   if (shiftRatio === 0 && currentDist > 0.05) {
-    smooth.shiftX *= 0.97;
-    smooth.shiftY *= 0.97;
+    smooth.shiftX *= dampFactor;
+    smooth.shiftY *= dampFactor;
   }
 
   for (const side of [-1, 1]) {
