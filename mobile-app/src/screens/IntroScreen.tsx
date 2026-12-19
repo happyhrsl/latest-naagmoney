@@ -106,7 +106,25 @@ const INTRO_CACHE_NAME = 'naagmoney-intro-v1';
 // Web timings (intro-video.tsx): skip after 2s; complete if the video never
 // reaches readyToPlay within 22s ("16s video + 6s buffer").
 const SKIP_DELAY_MS = 2000;
-const VIDEO_LOAD_FALLBACK_MS = 22000;
+
+// HARD-COMPLETION SAFETY NET (the "intro then blank forever" report): expo-video's
+// playToEnd event is not guaranteed on every browser — a video that plays to its
+// end but never fires the event leaves the user on a black VideoView forever,
+// and a video that STALLS mid-play (slow network / backgrounded tab) never fires
+// it either. The watcher below now completes the intro when:
+//   1. currentTime reaches the last ~0.35s of the track (missed playToEnd),
+//   2. playback has not advanced for INTRO_STALL_MS while it should be playing
+//      (mid-play stall recovery),
+//   3. the intro has been mounted for INTRO_HARD_DEADLINE_MS no matter what
+//      (absolute belt — the intro can never trap the app again).
+const INTRO_STALL_MS = 6000;
+const INTRO_HARD_DEADLINE_MS = 45000;
+// Web: was 22s ("16s video + 6s buffer") when the mp4 came over the network
+// every load. Now the video plays from the Cache-API blob after the first
+// visit (v4A) — 3.4MB local. A video that isn't readyToPlay within 8s is
+// effectively dead (slow-network worst case still covers 2-3x); completing
+// early beats a long black screen (the "intro then blank" report).
+const VIDEO_LOAD_FALLBACK_MS = 8000;
 
 // INTRO SYNC FIX (2026-12-03): transport-lock for sting + picture (NATIVE
 // only — web starts the sting with a sample-accurate WebAudio offset).
@@ -209,6 +227,15 @@ function IntroStage({
   // until that happens.
   const advancedRef = useRef(false);
   const soundPendingRef = useRef(false);
+  // Autoplay-policy gate: once a sound attempt resolves "blocked", stop the
+  // 4 Hz retry storm until the next REAL user gesture (each blocked attempt
+  // logs a browser warning and burns main-thread time on weak devices).
+  const soundBlockedRef = useRef(false);
+  // Hard-completion watchdog state: last observed video time + when it last
+  // advanced (stall detection) and the mount timestamp (absolute deadline).
+  const lastVideoTimeRef = useRef(0);
+  const lastAdvanceAtRef = useRef(0);
+  const mountedAtRef = useRef(0);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -321,6 +348,7 @@ function IntroStage({
       }
       if (started) {
         soundStartedRef.current = true;
+        soundBlockedRef.current = false;
         // INTRO SYNC FIX: lock the sting to the picture from the moment it
         // sounds (native only — web needs no correction, see audio.ts).
         if (Platform.OS !== 'web') startDriftCorrection();
@@ -330,6 +358,12 @@ function IntroStage({
           startMusic();
           duckMusic();
         }
+      } else {
+        // Autoplay-policy blocked. STOP the 4 Hz retry storm here — every
+        // blocked attempt logs a browser AudioContext warning and burns
+        // main-thread time on weak devices. The next REAL gesture clears
+        // the gate and retries once.
+        soundBlockedRef.current = true;
       }
       // Not started (web, no qualifying gesture yet): stay SILENT and show
       // nothing — the invisible gesture listener below retries on the next
@@ -360,34 +394,76 @@ function IntroStage({
 
   // ── FRAME WATCHER (v4B) ───────────────────────────────────────────────────
   // Fires the deferred sting on the first REAL frame (currentTime advancing),
-  // using the video's exact position as the sting offset. Also retries a
-  // blocked-sound start ~4×/s so the sting begins the instant the browser
-  // allows it (e.g. Chrome MEI after prior interaction) — always synced to
-  // the current video position, never ahead of it.
+  // using the video's exact position as the sting offset. Retry of a
+  // blocked-sound start is GATED on soundBlockedRef (cleared by the
+  // first-gesture listener) — no more 4 Hz AudioContext warning spam.
+  // ALSO the hard-completion watchdog: completes the intro on missed
+  // playToEnd, mid-play stalls, and an absolute deadline. The intro can
+  // never trap the app on a black screen again.
   useEffect(() => {
+    mountedAtRef.current = Date.now();
+    lastAdvanceAtRef.current = Date.now();
+    // Absolute belt: whatever happens below, the intro can never trap the app.
+    const deadline = setTimeout(() => {
+      if (!doneRef.current) finish();
+    }, INTRO_HARD_DEADLINE_MS);
     const id = setInterval(() => {
       if (doneRef.current) {
         clearInterval(id);
+        clearTimeout(deadline);
         return;
       }
       let t = 0;
       let playing = false;
+      let dur = 0;
       try {
         t = player.currentTime ?? 0;
         playing = player.playing;
+        dur = (player.duration as number | undefined) ?? 0;
       } catch {
         /* ignore */
       }
       if (t > 0.1) advancedRef.current = true;
+
+      // (1) missed playToEnd: the picture reached the end of the track.
+      if (dur > 1 && t >= dur - 0.35) {
+        finish();
+        return;
+      }
+
+      // (2) mid-play stall recovery: frames rendered before, and the position
+      // has not advanced for a while. Covers BOTH a paused player (playing
+      // flag false) and a buffering freeze (flag true, frames frozen).
+      // Completing beats a wedged black intro.
+      const now = Date.now();
+      if (t > lastVideoTimeRef.current + 0.05) {
+        lastVideoTimeRef.current = t;
+        lastAdvanceAtRef.current = now;
+      }
+      if (readyRef.current && advancedRef.current && dur > 1 && t < dur - 1) {
+        const frozenFor = now - lastAdvanceAtRef.current;
+        if (
+          (!playing && frozenFor > INTRO_STALL_MS) ||
+          (playing && frozenFor > INTRO_STALL_MS * 2)
+        ) {
+          finish();
+          return;
+        }
+      }
+
       if (
         !soundStartedRef.current &&
+        !soundBlockedRef.current &&
         advancedRef.current &&
         (playing || t > 0.5)
       ) {
         startSound();
       }
     }, 250);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      clearTimeout(deadline);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player]);
 
@@ -448,6 +524,8 @@ function IntroStage({
     const opts: AddEventListenerOptions = { passive: true };
     const onGesture = () => {
       if (doneRef.current || soundStartedRef.current) return;
+      // A real gesture unblocks audio — clear the retry gate and try once.
+      soundBlockedRef.current = false;
       startSound();
     };
     window.addEventListener('pointerdown', onGesture, opts);

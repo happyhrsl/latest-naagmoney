@@ -425,7 +425,7 @@ export function GameScreen({ arenaId, useTicket, onExit, onDeath, onPlayAgain }:
   // BUG A-1 (chips display): online joins append a region suffix
   // ("tier-8:EU" — ArenaSelector.tsx:263-266). ALL_ARENAS.find missed the
   // suffix and silently fell back to ALL_ARENAS[0] = tier-1 (buyIn 10), so
-  // the minimap CARRIED CHIPS box showed "10 buy-in + N stars" for every
+  // the minimap CARRIED CHIPS box showed "10 Arena Entry + N stars" for every
   // regional join. getArenaById is suffix-tolerant — web parity
   // (OnlineSnakeGame.tsx:1436 uses getArenaById for exactly this reason).
   const arena = useMemo(

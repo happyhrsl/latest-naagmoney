@@ -34,6 +34,8 @@ export const OP_STATS_REQ = 0x50;
 export const OP_STATS_RESP = 0x51;
 export const OP_MY_SKIN = 0x52;
 export const OP_SPINE_REQ = 0x53; // client -> server: re-send first-sight trail spines
+export const OP_STARS_STREAM = 0x54; // server → client: full star-list delta on change only (DESKTOP-LAG FIX 2026-12-11)
+export const OP_FOOD_EATEN = 0x55; // server → client: positions of orbs the LOCAL player ate this tick (FOOD-EATEN-DELAY FIX 2026-12-12)
 export const OP_PING = 0x60;
 export const OP_PONG = 0x61;
 
@@ -118,6 +120,8 @@ export interface GameSnapshot {
   // same frame the corpse food arrives instead of holding them for the
   // 600ms vanish grace ON TOP of the food. Legacy servers never set the
   // death-list flag → this stays undefined (wire-compatible both ways).
+  // ACCUMULATE (web parity 474213f): ids pile up across snapshot parses until
+  // the manager consumes + clears them (snap.deadIds.length = 0).
   deadIds?: string[];
 }
 
@@ -391,21 +395,25 @@ export function buildMySkinMsg(skinId: string, skinData: CustomSkinWire): ArrayB
 //   [u16 snakeCount][u16 foodCount][u16 starCount][u16 minimapCount]
 // flags: bit1 (0x02) head-only, bit2 (0x04) fresh food update.
 //
-// Snake record (32B base):
+// Snake record (33B base):
 //   [u16 snakeIdIdx][u16 nameIdx][f32 hx][f32 hy][f32 angle][u32 score]
-//   [u16 colorIdx][u16 headColIdx][u16 bodyLen][u8 bodyRadius×10][u8 sFlags]
+//   [u16 colorIdx][u16 headColIdx][u16 bodyLen][u16 bodyRadius×10][u8 sFlags]
 //   [u16 skinIdx][u16 rarityIdx]
 //   sFlags: bit0 isPlayer, bit1 isBot, bit2 boosting, bit3 hasChips (→ f32),
 //           bit4 hasSpine (→ u8 pairs + pairs×[i16 x][i16 y]).
 //   0xFFFF skin/rarity = absent.
 //
-// Food record (12B, only when fu flag): [f32 x][f32 y][u8 radiusIdx][u16 colorIdx][u8 fFlags]
+// Food record (12B, only when fu flag): [f32 x][f32 y][u8 radiusRaw][u16 colorIdx][u8 fFlags]
+//   radiusRaw = round(r*10) quantized (server RADIUS_TO_INDEX); legacy index
+//   bytes 0/1/2 decode through the [2.8, 3.8, 5.0] lookup.
 // Star record (15B): [f32 x][f32 y][f32 value][u16 id][u8 radius]
-// Minimap record (7B): [i16 x][i16 y][u16 score][u8 flags] (coords ÷32767×boundaryRadius)
+// Minimap record (7B): [i16 x][i16 y][u16 score][u8 flags] (coords ÷32767×mapHalf —
+//   the socket's serverMapHalf when > 0, else the snapshot boundaryRadius)
 
-// NEON SERPENTS: chunky orbs — MUST match server FOOD_RADII_LOOKUP
-// (venom-arena-server/src/game-server/protocol.ts) and FOOD_RADII.
-export const FOOD_RADII_LOOKUP = [2.0, 3.0, 4.0] as const;
+// Legacy radius-index lookup — mirrors server StringTable.FOOD_RADII_LOOKUP.
+// Index bytes 0/1/2 (old encoders / pre-indexed food chunks) decode to the
+// CURRENT orb radii; every other byte is round(r*10) → r = raw / 10.
+export const FOOD_RADII_LOOKUP = [2.8, 3.8, 5.0] as const;
 
 /** Monotonic monotonic clock — mirrors performance.now() on the web. */
 export function nowMs(): number {
@@ -453,7 +461,15 @@ export function parseLeaderboard(r: BinReader): ParsedLeaderboard {
 // no OOM. RemoteSnakeManager copies every field off these objects, so mutating
 // in place is safe.
 
-export type SnapshotParser = (r: BinReader) => GameSnapshot;
+export interface SnapshotParser {
+  (r: BinReader): GameSnapshot;
+  /** MINIMAP-HALF PLUMB (web game-socket.ts:793 parity): the web parser reads
+   *  createGameSocket's closure `serverMapHalf` (the AUTH_OK / JOINED f32)
+   *  when decoding minimap dots; this module-level factory cannot see that
+   *  closure, so the socket pushes the value in whenever it changes
+   *  (0 = unset → the parse falls back to the snapshot boundaryRadius). */
+  setServerMapHalf(v: number): void;
+}
 
 export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParser {
   const _snakePool: RemoteSnake[] = [];
@@ -463,16 +479,19 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
   const _parseFoods: RemoteFood[] = [];
   const _parseMinimap: MinimapDot[] = [];
   const _parseStars: RemoteStar[] = [];
-  // ISSUE-3: reused death-id buffer (consumed synchronously per snapshot)
+  // ISSUE-3: reused death-id buffer — ACCUMULATES across parses until the
+  // manager consumes + clears it (safety-reset only when > 1500 entries).
   const _parseDeadIds: string[] = [];
   let _parseSnakes: RemoteSnake[] = [];
+  // MINIMAP-HALF PLUMB: serverMapHalf pushed in by the socket (setter below).
+  let _serverMapHalf = 0;
 
   function st(idx: number): string {
     const v = stringTable[idx];
     return typeof v === 'string' ? v : '';
   }
 
-  return function parseBinarySnapshot(r: BinReader): GameSnapshot {
+  function parseBinarySnapshot(r: BinReader): GameSnapshot {
     const tick = r.u32v();
     const serverTimestampMs = r.f64v();
     const boundaryRadius = r.f32v();
@@ -505,7 +524,10 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
       const colorIdx = r.u16v();
       const headColIdx = r.u16v();
       const bodyLen = r.u16v();
-      const bodyRadiusRaw = r.u8v();
+      // WIRE FIX (server snapshot-encoder.ts:202): bodyRadius×10 is a U16 —
+      // the old u8 read consumed only the low byte and desynced every field
+      // after it in the snake record (sFlags/skin/rarity/optional tail).
+      const bodyRadiusRaw = r.u16v();
       const sFlags = r.u8v();
       const skinIdx = r.u16v();
       const rarityIdx = r.u16v();
@@ -537,7 +559,7 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
       snake.ip = (sFlags & 0x01) !== 0;
       snake.ib = (sFlags & 0x02) !== 0;
       snake.bl = bodyLen;
-      snake.br = bodyRadiusRaw / 10;
+      snake.br = Math.max(4, bodyRadiusRaw / 10); // render floor (web:705)
       snake.bo = (sFlags & 0x04) !== 0;
       snake.ss = shieldRemain;
       snake.cc = carriedChips;
@@ -564,14 +586,13 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
       for (let i = 0; i < foodCount; i++) {
         const x = r.f32v();
         const y = r.f32v();
-        const radiusIdx = r.u8v();
+        const radiusRaw = r.u8v();
         const colorIdx = r.u16v();
         const fFlags = r.u8v();
-        let radius: number;
-        // NEON SERPENTS: chunky orbs — match server FOOD_RADII_LOOKUP.
-        if (radiusIdx === 0) radius = 2.0;
-        else if (radiusIdx === 1) radius = 3.0;
-        else radius = 4.0;
+        // FOOD RADIUS DECODE (web game-socket.ts:747-749): the live server
+        // encodes round(r*10) (quantized 0.1px); legacy index bytes 0/1/2
+        // decode through the [2.8, 3.8, 5.0] lookup.
+        const radius = radiusRaw <= 3 ? ([2.8, 3.8, 5.0][radiusRaw] ?? 2.8) : radiusRaw / 10;
         let f = _foodPool[i];
         if (!f) {
           f = { x: 0, y: 0, r: 0, color: '', m: false };
@@ -613,13 +634,17 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
     const minimapDots = _parseMinimap;
     if (minimapCount > 0) {
       minimapDots.length = 0;
+      // MINIMAP-HALF (web game-socket.ts:793): prefer the socket's
+      // serverMapHalf (AUTH_OK/JOINED); fall back to the snapshot header's
+      // boundaryRadius when unset.
+      const mmHalf = _serverMapHalf > 0 ? _serverMapHalf : boundaryRadius;
       for (let i = 0; i < minimapCount; i++) {
         const xRaw = r.i16v();
         const yRaw = r.i16v();
         const score = r.u16v();
         const mFlags = r.u8v();
-        const x = (xRaw / 32767) * boundaryRadius;
-        const y = (yRaw / 32767) * boundaryRadius;
+        const x = (xRaw / 32767) * mmHalf;
+        const y = (yRaw / 32767) * mmHalf;
         let dot = _minimapPool[i];
         if (!dot) {
           dot = { x: 0, y: 0, score: 0, isBot: false };
@@ -637,8 +662,12 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
     let deadIds: string[] | undefined;
     if (hasDeathList) {
       const deadCount = Math.min(r.u16v(), 2048);
+      // ACCUMULATE: manager clears after applying (web parity 474213f).
+      // Two snapshots can land within one render frame and only the newest
+      // is applied — resetting this list per parse LOST the first snapshot's
+      // deaths (web game-socket.ts:818-828).
       deadIds = _parseDeadIds;
-      deadIds.length = 0;
+      if (deadIds.length > 1500) deadIds.length = 0; // never consumed (safety)
       for (let i = 0; i < deadCount; i++) {
         deadIds.push(st(r.u16v()));
       }
@@ -658,5 +687,10 @@ export function parseBinarySnapshotFactory(stringTable: string[]): SnapshotParse
       mode: isHeadOnly ? 'head-only' : 'full',
       deadIds,
     };
+  }
+
+  (parseBinarySnapshot as SnapshotParser).setServerMapHalf = (v: number): void => {
+    _serverMapHalf = v;
   };
+  return parseBinarySnapshot as SnapshotParser;
 }

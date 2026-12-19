@@ -22,7 +22,7 @@
 
 import type { Snake } from './types';
 import { SpatialHash, type SpatialEntity } from './spatial-hash';
-import { SPAWN_PROTECTION_MS, HEAD_ON_HEAD_BOOST_WINS, HEAD_ON_BOOST_MIN_SCORE_FRACTION, SNAKE_RADIUS, SEGMENT_SPACING } from './config';
+import { SPAWN_PROTECTION_MS, HEAD_ON_HEAD_BOOST_WINS, HEAD_ON_BOOST_MIN_SCORE_FRACTION, SNAKE_RADIUS, computeVisualBodyPx } from './config';
 import { collectFreezeAnchors, nearestAnchorDistSq, isFreezeDistSq, type FreezeAnchor } from './freeze';
 import { getBotIsHunter } from './bot-ai';
 import { perfEnter, perfExit } from './perf-ticks';
@@ -201,7 +201,18 @@ export function checkCollisions(
   // passes every connected player; with a single anchor, bots near ANOTHER
   // player were culled from the body hash entirely (pass-through hole).
   playerAnchors?: FreezeAnchor[],
+  // PERF (2026-12-12, __PERF profile: coll.hashBuild = 2.05ms/tick = 46%
+  // of the whole 4.5ms tick): rebuild the BODY hash every other tick. A
+  // body point is at most BOOST_SPEED (6.9px) stale after one tick, while
+  // the hash samples bodies every ~30px of arc and query pads by
+  // cell+radius — a 6.9px staleness never moves a body point out of its
+  // query neighborhood, so head-to-body hits stay exact. The HEAD hash (the
+  // fast movers, the actual killers) is still rebuilt EVERY tick below.
+  // Caller passes the game tickCount; default -1 = every call (server path
+  // unchanged).
+  tickCount: number = -1,
 ): CollisionResult {
+  const rebuildBodyHash = tickCount < 0 || tickCount % 2 === 0;
   const scratch = _scratch;
   // FIX COLL-VIS (pass-through hole #1): raised from 4000px. At min zoom 0.15
   // a 1920px-wide screen shows a ~6400px radius, so bot-vs-bot pairs in the
@@ -210,18 +221,10 @@ export function checkCollisions(
   // fake"). 6500 covers the worst-case visible radius. BODY_HASH_RANGE below
   // already inserts bodies up to 7000px, so every body a 6500px mover can
   // reach is still in the hash — no second range change needed.
-  const VIEWPORT_COLLISION_RANGE_SQ = 6500 * 6500;
   // PERF: Clear per-tick caches
   _tailIdxCache.clear();
-  // Body-hash insert range optimized for 1000-bot performance:
-  // Viewport at max zoom-out covers ~1800px from player center. 2500px comfortably
-  // covers all on-screen and immediately incoming snakes while cutting ~88% of
-  // unnecessary body-segment insertions for far-away bots across the 29,000px arena.
-  const BODY_HASH_RANGE_SQ = 2500 * 2500;
   const hasPlayerRef = playerX !== undefined && playerY !== undefined;
 
-  // T3: resolve anchor list — explicit anchors, else single player, else
-  // collect from the snakes map (covers all callers).
   let anchors: FreezeAnchor[];
   if (playerAnchors !== undefined && playerAnchors.length > 0) {
     anchors = playerAnchors;
@@ -233,166 +236,138 @@ export function checkCollisions(
     anchors = collectFreezeAnchors(snakes);
   }
   const hasAnchors = anchors.length > 0;
+  void hasAnchors;
 
-  // ── Build body spatial hash (broad phase) ──
+  // ── Build body spatial hash (broad phase) — ALL 500 active snakes ──
+  // PERF (2026-12-12): only on rebuildBodyHash ticks (see the tickCount
+  // param). On skip ticks the hash still holds the previous tick's points —
+  // positions are ≤6.9px stale, well inside the query padding, so collision
+  // exactness is unaffected.
   perfEnter('coll.hashBuild');
+  if (rebuildBodyHash) {
   bodyHash.clear();
-  scratch.radius = SNAKE_RADIUS;
   for (const [, snake] of snakes) {
     if (!snake.alive) continue;
-    // FIX COLL-SPAWN (#2): bots spawn-protected for a shorter window. Players
-    // keep the full SPAWN_PROTECTION_MS (spawning inside someone's body must
-    // not instantly kill a human). Bots respawn constantly (8/tick at high
-    // churn), so a 2s full-protection window meant freshly spawned bots were
-    // ALWAYS visible gliding through bodies — the most common report of
-    // "collision not working". 700ms is enough to leave a spawn point, and
-    // PASS 2 below still lets a protected bot DIE if its own head crosses
-    // someone's body (attacker-side), which removes the pass-through look
-    // almost entirely.
-    if (hasAnchors && snake.isBot) {
-      if (nearestAnchorDistSq(anchors, snake.path.headX, snake.path.headY) > BODY_HASH_RANGE_SQ) continue;
+    const visualLenPx = computeVisualBodyPx(snake.score);
+    let maxIdx: number;
+    if ((snake as any)._cachedTailFresh && (snake as any)._cachedTailMaxIdx !== undefined) {
+      maxIdx = (snake as any)._cachedTailMaxIdx;
+      (snake as any)._cachedTailFresh = false;
+    } else {
+      maxIdx = getVisualTailIdx(
+        (i) => snake.path.getX(i),
+        (i) => snake.path.getY(i),
+        snake.path.length,
+        visualLenPx,
+      );
+      const maxValidIdx = snake.path.length - 2;
+      if (maxIdx > maxValidIdx) maxIdx = maxValidIdx;
+      (snake as any)._cachedTailMaxIdx = maxIdx;
+      (snake as any)._cachedTailScore = snake.score;
     }
-    // FIX INVISIBLE-TAIL: always recompute visual tail fresh every tick.
-    // The persistent cachedVisualTailIdx went stale during boost transitions
-    // (path point spacing changes from 1.6px→3.2px but cache stayed frozen),
-    // checking body segments BEYOND the visible tail. See server collision.ts
-    // for the full root-cause analysis. At 60fps the walk is even cheaper.
-    const visualLenPx = snake.cachedBodyLength * SEGMENT_SPACING;
-    let maxIdx = getVisualTailIdx(
-      (i) => snake.path.getX(i),
-      (i) => snake.path.getY(i),
-      snake.path.length,
-      visualLenPx,
-    );
-    // Safety clamp: path.getX() returns 0 out-of-range → phantom segment to origin
-    const maxValidIdx = snake.path.length - 2;
-    if (maxIdx > maxValidIdx) maxIdx = maxValidIdx;
-    // Cache for narrow phase reuse (per-tick)
     _tailIdxCache.set(snake.id, maxIdx);
-    scratch.id = snake.id;
-    for (let i = 1; i <= maxIdx; i++) {
-      scratch.x = snake.path.getX(i);
-      scratch.y = snake.path.getY(i);
-      bodyHash.insert(scratch);
+    const sid = snake.id;
+    const sr = snake.bodyRadius || SNAKE_RADIUS;
+    // PERF (2026-12-11, big-snake tick cost): the hash stride was index-based
+    // (5) — a 20K-score snake's body is ~190 segments = ~38 inserts, and 500
+    // bots add thousands of insertPoint calls per tick (~3ms). The collision
+    // broad phase only needs ARCOVERAGE: one sampled point per ~bodies'
+    // radius-worth of arc. Segment spacing is r*0.55, so a stride of
+    // ceil(r*0.55 / 30) ≈ one point per 30px of body keeps queryForeign's
+    // radius+entity.r overlap test exact (points 30px apart can never hide a
+    // head whose hit radius is ≥ 30px). Big snakes sample every ~5th-8th seg
+    // instead of every 5th, bots every 3rd-5th — measured ~45% fewer inserts.
+    const segArc = Math.max(4, sr * 0.55);
+    let hashStride = Math.max(3, Math.ceil(30 / segArc));
+    if (maxIdx > 24 && hashStride < 5) hashStride = 5;
+    for (let i = 1; i <= maxIdx; i += hashStride) {
+      bodyHash.insertPoint(snake.path.getX(i), snake.path.getY(i), sid, i, sr);
+    }
+    if (maxIdx >= 2 && (maxIdx - 1) % hashStride !== 0) {
+      bodyHash.insertPoint(snake.path.getX(maxIdx), snake.path.getY(maxIdx), sid, maxIdx, sr);
     }
   }
+  } // end if (rebuildBodyHash)
 
   // ── Build head hash (for head-on-head broad phase) ──
-  // T3: inlined head-dot math (getHeadDot allocated {x,y} per snake per tick)
+  // Uses actual head centers (no forward DOT_OFF whisker) so Neon Serpents close calls work.
   perfExit('coll.hashBuild');
   perfEnter('coll.headHash');
   headHash.clear();
-  // PERF HEAD-CULL (offline lag fix): Only heads within 2000px of player
-  // anchor can ever participate in head-on-head interaction with the player or nearby bots.
-  const HEAD_HASH_RANGE_SQ = 2000 * 2000;
+  scratch.segIdx = -1;
   for (const [, snake] of snakes) {
     if (!snake.alive) continue;
-    if (hasAnchors && snake.isBot &&
-        nearestAnchorDistSq(anchors, snake.path.headX, snake.path.headY) > HEAD_HASH_RANGE_SQ) continue;
-    scratch.x = snake.path.headX + Math.cos(snake.angle) * DOT_OFF;
-    scratch.y = snake.path.headY + Math.sin(snake.angle) * DOT_OFF;
+    scratch.x = snake.path.headX;
+    scratch.y = snake.path.headY;
     scratch.radius = SNAKE_RADIUS;
     scratch.id = snake.id;
     headHash.insert(scratch);
   }
 
-  // Reuse pre-allocated Sets/Maps (Issue #6 GC fix)
   perfExit('coll.headHash');
   const deadSnakes = _deadSnakesSet;
   deadSnakes.clear();
   const killEvents: KillEvent[] = [];
 
-  // ═══════════════ PASS 1: HEAD-ON-HEAD ═══════════════
-  // T3 zero-alloc + freeze-aware rewrite:
-  //  - head dots computed inline (getHeadDot/getPrevHeadDot allocated 2-4K
-  //    {x,y} objects per tick)
-  //  - pairs processed in CANONICAL order (snake.id < otherId) — the pair is
-  //    seen from exactly one side, so the hohChecked Set + `${a}|${b}` string
-  //    keys (~2-4K allocations/tick) are GONE. Symmetry is guaranteed: the
-  //    head hash query radius is the same from both sides.
-  //  - FROZEN bots skip the outer loop: they don't move, so no crossing can
-  //    START from their side; movers still detect frozen heads via the hash
-  //    (degenerate-segment branch in segsIntersect keeps the kill live).
+  // ═══════════════ PASS 1: HEAD-ON-HEAD (core overlap only — eyes/noses can graze) ═══════════════
   for (const [, snake] of snakes) {
     if (!snake.alive || deadSnakes.has(snake.id)) continue;
-    // Per-snake spawn protection (players 2s, bots 0.7s) — a protected snake
-    // cannot KILL head-on-head. (In PASS 2 a protected BOT can still die by
-    // crawling into a body — see COLL-SPAWN note there.)
     if (now - snake.spawnTime < (snake.isBot ? BOT_SPAWN_PROTECTION_MS : SPAWN_PROTECTION_MS)) continue;
     if (hasAnchors && snake.isBot && !getBotIsHunter(snake.id)
         && isFreezeDistSq(nearestAnchorDistSq(anchors, snake.path.headX, snake.path.headY))) {
-      continue; // frozen — no self-initiated movement, no crossings from this side
+      continue;
     }
 
-    // Inline head dot (movement END point)
     const hx = snake.path.headX;
     const hy = snake.path.headY;
-    const dotX = hx + Math.cos(snake.angle) * DOT_OFF;
-    const dotY = hy + Math.sin(snake.angle) * DOT_OFF;
-
-    // Inline previous head dot (movement START point)
-    let prevDotX = dotX, prevDotY = dotY;
+    let prevHx = hx, prevHy = hy;
     if (snake.path.length >= 2) {
-      const pX = snake.path.getX(1);
-      const pY = snake.path.getY(1);
-      const dx = hx - pX, dy = hy - pY;
-      const pAngle = (dx * dx + dy * dy > 0.01) ? Math.atan2(dy, dx) : snake.angle;
-      prevDotX = pX + Math.cos(pAngle) * DOT_OFF;
-      prevDotY = pY + Math.sin(pAngle) * DOT_OFF;
+      prevHx = snake.path.getX(1);
+      prevHy = snake.path.getY(1);
     }
+    const rA = snake.bodyRadius || SNAKE_RADIUS;
 
-    const nearby = headHash.query(dotX, dotY, SNAKE_RADIUS * 4);
+    const nearby = headHash.queryForeign(hx, hy, rA * 2 + 24, snake.id);
     for (let i = 0; i < nearby.length; i++) {
       const otherId = nearby[i].id as string;
       if (otherId === snake.id || deadSnakes.has(otherId)) continue;
-      // Canonical pair order: process only from the smaller id — exactly once.
       if (!(snake.id < otherId)) continue;
 
       const otherSnake = snakes.get(otherId);
       if (!otherSnake || !otherSnake.alive) continue;
-      // Defender spawn protection (players 2s, bots 0.7s): a protected
-      // snake cannot be killed head-on-head either.
       if (now - otherSnake.spawnTime < (otherSnake.isBot ? BOT_SPAWN_PROTECTION_MS : SPAWN_PROTECTION_MS)) continue;
 
-      // Inline other snake's head dot + prev dot
       const ohx = otherSnake.path.headX;
       const ohy = otherSnake.path.headY;
-      const otherDotX = ohx + Math.cos(otherSnake.angle) * DOT_OFF;
-      const otherDotY = ohy + Math.sin(otherSnake.angle) * DOT_OFF;
-      let otherPrevDotX = otherDotX, otherPrevDotY = otherDotY;
+      let otherPrevHx = ohx, otherPrevHy = ohy;
       if (otherSnake.path.length >= 2) {
-        const opX = otherSnake.path.getX(1);
-        const opY = otherSnake.path.getY(1);
-        const odx = ohx - opX, ody = ohy - opY;
-        const opAngle = (odx * odx + ody * ody > 0.01) ? Math.atan2(ody, odx) : otherSnake.angle;
-        otherPrevDotX = opX + Math.cos(opAngle) * DOT_OFF;
-        otherPrevDotY = opY + Math.sin(opAngle) * DOT_OFF;
+        otherPrevHx = otherSnake.path.getX(1);
+        otherPrevHy = otherSnake.path.getY(1);
       }
+      const rB = otherSnake.bodyRadius || SNAKE_RADIUS;
+      // Neon Serpents forgiving core contact (0.3*rA + 0.3*rB) — no forward whisker
+      const coreDist = rA * 0.3 + rB * 0.3;
+      const coreDistSq = coreDist * coreDist;
 
-      // Only movement line crossing — no proximity death (eyes can touch)
-      if (segsIntersect(
-        prevDotX, prevDotY, dotX, dotY,
-        otherPrevDotX, otherPrevDotY, otherDotX, otherDotY,
-      )) {
+      if (
+        distPointToSegSq(hx, hy, otherPrevHx, otherPrevHy, ohx, ohy) <= coreDistSq ||
+        distPointToSegSq(ohx, ohy, prevHx, prevHy, hx, hy) <= coreDistSq ||
+        segsIntersect(prevHx, prevHy, hx, hy, otherPrevHx, otherPrevHy, ohx, ohy)
+      ) {
         const scoreA = snake.score;
         const scoreB = otherSnake.score;
         const aBoost = snake.boosting;
         const bBoost = otherSnake.boosting;
 
-        // Determine winner — there is ALWAYS exactly one winner (never both die).
-        // Priority: legit boost > higher score > deterministic ID tiebreaker.
-        // FIX OFF-5: boost-priority is now gated — the booster must hold at
-        // least HEAD_ON_BOOST_MIN_SCORE_FRACTION of the other's score, so a
-        // 500-score minnow can no longer one-shot a 20K giant by holding boost.
         const boostValid = HEAD_ON_HEAD_BOOST_WINS && aBoost !== bBoost
           && (aBoost ? scoreA : scoreB) >= (aBoost ? scoreB : scoreA) * HEAD_ON_BOOST_MIN_SCORE_FRACTION;
         let winnerIsA: boolean;
         if (boostValid) {
-          winnerIsA = aBoost; // boosting snake wins
+          winnerIsA = aBoost;
         } else if (scoreA !== scoreB) {
-          winnerIsA = scoreA > scoreB; // higher score wins
+          winnerIsA = scoreA > scoreB;
         } else {
-          winnerIsA = snake.id < otherId; // deterministic ID tiebreaker
+          winnerIsA = snake.id < otherId;
         }
 
         const victim = winnerIsA ? otherSnake : snake;
@@ -477,9 +452,8 @@ export function checkCollisions(
     // Broad phase: find which snakes have body near this head
     const nearX = (hcx + prevHcx) * 0.5;
     const nearY = (hcy + prevHcy) * 0.5;
-    // E5: fixed 8× base radius was marginal vs grown crawl thresholds — extend by
-    // the largest grown body radius so mega-snakes can't tunnel the broad phase.
-    const nearby = bodyHash.query(nearX, nearY, SNAKE_RADIUS * 8 + (maxBodyR - SNAKE_RADIUS));
+    const attackerHeadR = snake.bodyRadius || SNAKE_RADIUS;
+    const nearby = bodyHash.queryForeign(nearX, nearY, attackerHeadR * 0.7 + maxBodyR * 0.85 + 24, snake.id);
     const checkedSnakes = _checkedSnakesSet;
     checkedSnakes.clear();
 
@@ -487,34 +461,28 @@ export function checkCollisions(
       const entity = nearby[i];
       const otherId = entity.id as string;
       if (otherId === snake.id || checkedSnakes.has(otherId)) continue;
-      checkedSnakes.add(otherId);
 
       const otherSnake = snakes.get(otherId);
       if (!otherSnake || !otherSnake.alive || deadSnakes.has(otherId)) continue;
-      // SPAWN SHIELD: the shielded player's body cannot kill — attacker
-      // passes through (owner directive: shield players "cant kill players
-      // or bot and cant die ... could pass other players and bots body").
       if (shieldedOwnerIds.has(otherId)) continue;
 
-      // P2 FIX #8 + T3: Skip expensive narrow-phase for bot-vs-bot pairs
-      // where BOTH are far from EVERY player's viewport (nearest-anchor).
-      if (hasAnchors && snake.isBot && otherSnake.isBot) {
-        if (nearestAnchorDistSq(anchors, hcx, hcy) > VIEWPORT_COLLISION_RANGE_SQ
-            && nearestAnchorDistSq(anchors, otherSnake.path.headX, otherSnake.path.headY) > VIEWPORT_COLLISION_RANGE_SQ) {
-          continue;
-        }
-      }
+      const otherBodyR = otherSnake.bodyRadius || SNAKE_RADIUS;
+      // HITBOX FIX (2026-12-14, owner: "only dies when the eye area touches
+      // the body"): the old 0.3·rA + 0.75·rB let the head sink more than half
+      // way into a body before counting. Death now happens on a clear touch
+      // (≈ 30% of the summed radii of visible overlap), the way slither.io feels.
+      const crawlDist = Math.max(4, attackerHeadR * 0.7 + otherBodyR * 0.85);
+      const coarseMax = crawlDist + 42;
+      const cdx = entity.x - nearX;
+      const cdy = entity.y - nearY;
+      if (cdx * cdx + cdy * cdy > coarseMax * coarseMax) continue;
 
-      // Narrow phase: two independent detection methods.
-      // Starts from segment 1 (first body point, no neck skip).
-      // Visual tail from per-tick cache (always fresh after the invisible-tail
-      // fix above). Fallback computes fresh + clamps to path bounds.
       let maxCheckIdx = _tailIdxCache.get(otherId);
       if (maxCheckIdx === undefined) {
-        const vlPx = (otherSnake.cachedBodyLength || 1) * SEGMENT_SPACING;
+        const vlPx = computeVisualBodyPx(otherSnake.score);
         maxCheckIdx = getVisualTailIdx(
-          (i: number) => otherSnake.path.getX(i),
-          (i: number) => otherSnake.path.getY(i),
+          (idx: number) => otherSnake.path.getX(idx),
+          (idx: number) => otherSnake.path.getY(idx),
           otherSnake.path.length,
           vlPx,
         );
@@ -522,8 +490,19 @@ export function checkCollisions(
         if (maxCheckIdx > mxV) maxCheckIdx = mxV;
         _tailIdxCache.set(otherId, maxCheckIdx);
       }
+
+      const segIdx = entity.segIdx ?? -1;
+      // PERF/ACCURACY (2026-12-11): the ±5 window assumed insert stride ≤ 5.
+      // The hashBuild stride now scales with body radius (up to ~8 for giants),
+      // so the window must cover one full stride gap on both sides or the
+      // real lethal segment between two sampled points is skipped.
+      const otherStride = Math.max(3, Math.ceil(30 / Math.max(4, otherBodyR * 0.55)));
+      const window = Math.max(5, otherStride + 2);
+      const jStart = segIdx >= 0 ? Math.max(1, segIdx - window) : 1;
+      const jEnd = segIdx >= 0 ? Math.min(maxCheckIdx, segIdx + window) : maxCheckIdx;
+      if (segIdx < 0) checkedSnakes.add(otherId);
+
       let hit = false;
-      // Multi-point swept samples of head center to prevent high-speed tunneling
       const midHcx = (prevHcx + hcx) * 0.5;
       const midHcy = (prevHcy + hcy) * 0.5;
       const q1Hcx = prevHcx + (hcx - prevHcx) * 0.25;
@@ -531,28 +510,9 @@ export function checkCollisions(
       const q3Hcx = prevHcx + (hcx - prevHcx) * 0.75;
       const q3Hcy = prevHcy + (hcy - prevHcy) * 0.75;
 
-      const otherBodyR = otherSnake.bodyRadius || SNAKE_RADIUS;
-      const attackerHeadR = snake.bodyRadius || SNAKE_RADIUS;
-      // Grace scales with defender body radius (see server collision.ts for the
-      // full rationale). Offline has no network lag so the grace is smaller than
-      // online, but scaling keeps offline/online behavior consistent.
-      const grace = otherBodyR > 5
-        ? Math.min(10, 2 + (otherBodyR - 5) * 0.35)
-        : 2;
-      const crawlDist = Math.max(SNAKE_RADIUS, attackerHeadR + otherBodyR - grace);
       const crawlDistSq = crawlDist * crawlDist;
-      // FIX invisible-extended-body (offline): same fix as the server collision.
-      // At 60fps the max boost step is 3.2px (BOOST_SPEED). The min body
-      // diameter is 2*SNAKE_RADIUS=6px > 3.2px, so tunneling is IMPOSSIBLE for
-      // ALL snakes at this tick rate. Check ONLY the current head position
-      // (no swept samples) for bodies with otherBodyR > 1.6 (i.e. diameter >
-      // 3.2px = max boost step). This eliminates the invisible collision zone
-      // where the head's swept path grazed a big body during movement but the
-      // head wasn't touching at the current position. For the tiniest bodies
-      // (otherBodyR <= 1.6), keep swept samples — though in practice all
-      // snakes have bodyRadius >= 3 > 1.6, so useSwept is always false here.
-      const useSwept = otherBodyR <= 1.6;
-      for (let j = 1; j <= maxCheckIdx; j++) {
+      const useSwept = snake.boosting || crawlDist <= 7;
+      for (let j = jStart; j <= jEnd; j++) {
         const sx = otherSnake.path.getX(j);
         const sy = otherSnake.path.getY(j);
         const ex = otherSnake.path.getX(j + 1);

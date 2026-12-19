@@ -10,7 +10,7 @@ import { Section, FaqItem } from './_helpers';
 const FAQ: Array<{ q: string; a: string }> = [
   {
     q: 'Do I lose my banked chips if I crash?',
-    a: 'No! Your banked chips are 100% safe. You only lose the buy-in chips carried in that specific match.',
+    a: 'No! Your banked chips are 100% safe. You only lose the Arena Entry chips carried in that specific match.',
   },
   {
     q: 'How does the referral program work?',
@@ -26,11 +26,11 @@ const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Why do I see an ad before joining an online arena?',
-    a: 'Online arena joins require one short rewarded ad, which unlocks 10 minutes of unlimited entries (each entry still pays its own buy-in). Ads appear ONLY on this join screen — never during gameplay. Time Pass holders never see any ads.',
+    a: 'Online arena joins require one short rewarded ad, which unlocks 10 minutes of unlimited entries (each entry still pays its own Arena Entry). Ads appear ONLY on this join screen — never during gameplay. Time Pass holders never see any ads.',
   },
   {
     q: 'What is a Time Pass and what are Virtual Tickets?',
-    a: 'A Time Pass (bought in the mobile app via Google Play / App Store billing) removes ALL ads for its duration — 5 days to 1 year — and bundles Virtual Tickets upfront. Each Virtual Ticket is one completely free entry (no buy-in, no ad) to the Jade Corridor arena. Time stacks when you buy again. All pass and ticket purchases are final and non-refundable.',
+    a: 'A Time Pass (bought in the mobile app via Google Play / App Store billing) removes ALL ads for its duration — 5 days to 1 year — and bundles Virtual Tickets upfront. Each Virtual Ticket is one completely free entry (no Arena Entry, no ad) to the Jade Corridor arena. Time stacks when you buy again. All pass and ticket purchases are final and non-refundable.',
   },
   {
     q: 'What happens to my chips on January 1?',
@@ -54,7 +54,7 @@ const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: "Can I Play Again if I don't have enough chips?",
-    a: "No. Play Again checks your banked chip balance before letting you rejoin. If you don't have enough chips for the buy-in, you'll see an error and need to earn more chips first.",
+    a: "No. Play Again checks your banked chip balance before letting you rejoin. If you don't have enough chips for the Arena Entry, you'll see an error and need to earn more chips first.",
   },
   {
     q: 'Can I extract at any time?',
@@ -74,7 +74,7 @@ const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Is this gambling?',
-    a: 'No. Chips are free in-game soft currency with no real-world value. The buy-in is a gameplay risk mechanic, not a wager.',
+    a: 'No. Chips are free in-game soft currency with no real-world value. The Arena Entry is a gameplay risk mechanic, not a wager.',
   },
   {
     q: 'How does anti-cheat work?',
@@ -102,7 +102,7 @@ const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Can I lose my milestone badge?',
-    a: 'Yes. Your badge is calculated from your current banked chip balance in real-time. If you buy into an arena with a high buy-in and die (losing those chips), your banked balance may drop below your tier threshold, causing a downgrade. Only extracted chips count!',
+    a: 'Yes. Your badge is calculated from your current banked chip balance in real-time. If you buy into an arena with a high Arena Entry and die (losing those chips), your banked balance may drop below your tier threshold, causing a downgrade. Only extracted chips count!',
   },
   {
     q: 'How does tie-breaking work on the leaderboard?',

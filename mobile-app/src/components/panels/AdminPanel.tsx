@@ -1052,7 +1052,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
       {
         kind: 'table',
         rows: [
-          ['Match Buy-In', 'Entry fee deducted before match starts', 'primary drain'],
+          ['Match Arena Entry', 'Entry fee deducted before match starts', 'primary drain'],
           ['Cosmetics', 'Skins purchased in the Shop & Lab', 'NOT counted as losses'],
           ['Elite Cyber Pass', '100,000c one-time purchase to unlock elite track', 'server-validated, persistent'],
           ['Gifts', 'Chips spent sending gifts to other players', 'sender loses, receiver gains'],
@@ -1099,7 +1099,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
         items: [
           'Where: Lobby HQ → Go Ad-Free station ("Ad-Free Pass & Tickets"). Two tabs — Ad-Free Passes (the USD matrix below) and Referrals (2,500c to BOTH players once the referred account completes 5 matches).',
           'What a pass does: one-time entitlement that removes every ad for its duration — the player skips the pre-join ad gate entirely (free players watch 1 ad per 10-minute join window, JOIN_AD_WINDOW_MS). Ads exist ONLY at the join gate, never mid-game.',
-          'Virtual Tickets: each pass bundles tickets upfront (never expire). 1 ticket = 1 completely free entry — no buy-in, no ad — to Jade Corridor (tier-8, 1,000c buy-in arena), redeemed via Join with Ticket on the arena join screen. A ticket is effectively a 1,000c value grant — support ± adjustments are ledgered.',
+          'Virtual Tickets: each pass bundles tickets upfront (never expire). 1 ticket = 1 completely free entry — no Arena Entry, no ad — to Jade Corridor (tier-8, 1,000c Arena Entry arena), redeemed via Join with Ticket on the arena join screen. A ticket is effectively a 1,000c value grant — support ± adjustments are ledgered.',
           'Stacking rule: a purchase while a pass is active EXTENDS the current expiry (max(now, expiry) + duration) — days never overlap or waste. Tickets are credited in the same transaction with a pass_grant TicketLedger row. Passes/tickets survive the January 1 wallet reset (only banked chips reset).',
           'Purchases are final & non-refundable (PASS_LEGAL_TEXT shown at checkout; forfeited on account closure or cheating ban). Buying happens ONLY in the mobile app via Google Play / App Store IAP. Receipts are verified server-side (POST /api/store/verify-pass) and credited idempotently — a replayed store token re-resolves to the original PassOrder and grants nothing twice.',
         ],
@@ -1256,7 +1256,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
           ['Spawning', 'Safe spawn duration, spawn location logic'],
           ['Map', 'Arena size, boundary type, grid visibility'],
           ['Bots', 'Bot count, difficulty, behavior patterns'],
-          ['Economy', 'Daily claim amounts, match buy-in, rewards'],
+          ['Economy', 'Daily claim amounts, match Arena Entry, rewards'],
         ],
       },
       { kind: 'h', text: 'Applying Changes' },
@@ -1409,7 +1409,7 @@ const GUIDE_SECTIONS: GuideSection[] = [
         items: [
           'Chips in Circulation — total banked chips across all players.',
           'Faucet (24h) — chips created today from: hourly claims, ad rewards (50/ad), match extractions.',
-          'Sink (24h) — chips destroyed today from: match deaths (buy-in losses).',
+          'Sink (24h) — chips destroyed today from: match deaths (Arena Entry losses).',
           'Net Inflation/Deflation — faucet minus sink. Positive = inflation risk.',
         ],
       },
@@ -2706,7 +2706,7 @@ export function AdminPanel({ onToast }: { onToast?: (message: string) => void })
             <Row left={<Text style={[styles.guideText, { color: theme.success }]}>↑ Hourly claims</Text>} right={<Text style={styles.monVal}>{fmtNum(num(faucet?.['hourly']))}</Text>} />
             <Row left={<Text style={[styles.guideText, { color: theme.success }]}>↑ Ad rewards</Text>} right={<Text style={styles.monVal}>{fmtNum(num(faucet?.['ads']))}</Text>} />
             <Row left={<Text style={[styles.guideText, { color: theme.success }]}>↑ Extractions</Text>} right={<Text style={styles.monVal}>{fmtNum(num(faucet?.['extractions']))}</Text>} />
-            <Row left={<Text style={[styles.guideText, { color: theme.danger }]}>↓ Deaths (buy-in loss)</Text>} right={<Text style={styles.monVal}>{fmtNum(num(sink?.['deaths']))}</Text>} />
+            <Row left={<Text style={[styles.guideText, { color: theme.danger }]}>↓ Deaths (Arena Entry loss)</Text>} right={<Text style={styles.monVal}>{fmtNum(num(sink?.['deaths']))}</Text>} />
             <Row
               left={
                 <Text style={[styles.guideText, { fontWeight: '800', color: inflation >= 0 ? theme.warning : theme.success }]}>

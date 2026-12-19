@@ -38,6 +38,7 @@ import {
   RefreshCwIcon,
   GaugeIcon,
   MusicIcon,
+  HistoryIcon,
 } from '@/lib/icons';
 import { showPrivacyOptionsForm } from '@/lib/ads';
 
@@ -123,6 +124,85 @@ function ToggleRow({
         ios_backgroundColor={theme.border}
       />
     </View>
+  );
+}
+
+// ── Purchase History (web settings-section.tsx PurchaseHistoryCard parity) ──
+// Ad-free passes + skins the player bought. GET /api/player/purchases.
+interface PurchaseItem {
+  kind: 'pass' | 'skin';
+  id: string;
+  createdAt: string;
+  store?: string;
+  durationDays?: number;
+  priceUsd?: number;
+  itemId?: string;
+  itemType?: string;
+  amountChips?: number;
+}
+function prettyItemName(id: string): string {
+  return id
+    .replace(/^(nsx-|ns-|skin-)/, '')
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function PurchaseHistoryCard() {
+  const styles = useStyles(makeStyles);
+  const [items, setItems] = useState<PurchaseItem[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/player/purchases', { method: 'GET' });
+        if (!res.ok) {
+          if (alive) setErr(res.status === 401 ? 'Sign in to see your purchases.' : 'Could not load purchases.');
+          return;
+        }
+        const data = (await res.json()) as { purchases?: PurchaseItem[] };
+        if (alive) setItems(Array.isArray(data.purchases) ? data.purchases : []);
+      } catch {
+        if (alive) setErr('Could not load purchases.');
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+  return (
+    <SettingsCard icon={HistoryIcon} iconColor="#34D399" title="Purchase History">
+      {err ? (
+        <Text style={styles.rowHint}>{err}</Text>
+      ) : items === null ? (
+        <Text style={styles.rowHint}>Loading…</Text>
+      ) : items.length === 0 ? (
+        <Text style={styles.rowHint}>No purchases yet. Ad-free passes and skins you buy will appear here.</Text>
+      ) : (
+        <View style={{ gap: 6 }}>
+          {items.map((it) => {
+            const date = new Date(it.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+            const isPass = it.kind === 'pass';
+            const title = isPass
+              ? `🛡️ Ad-Free Pass — ${it.durationDays} day${it.durationDays === 1 ? '' : 's'}`
+              : it.itemType === 'chip_pack'
+                ? '🎰 Chip Pack'
+                : it.itemType === 'elite-pass'
+                  ? '👑 Elite Season Pass'
+                  : `🐍 ${prettyItemName(it.itemId || '')}`;
+            const amount = isPass
+              ? `$${(it.priceUsd ?? 0).toFixed(2)}`
+              : `${Math.abs(it.amountChips ?? 0).toLocaleString()} chips`;
+            return (
+              <View key={it.id} style={styles.purchaseRow}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.purchaseTitle} numberOfLines={1}>{title}</Text>
+                  <Text style={styles.purchaseDate}>{date}{isPass && it.store ? ` · ${it.store}` : ''}</Text>
+                </View>
+                <Text style={[styles.purchaseAmount, { color: isPass ? '#34D399' : theme.amber400 }]}>{amount}</Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
+    </SettingsCard>
   );
 }
 
@@ -378,6 +458,17 @@ export function SettingsModal({ visible, onClose }: SettingsModalProps) {
                   </Pressable>
                 </View>
               </View>
+              {/* Direction arrow — web settings-section.tsx:281-290 (Appearance
+                  card, right under Theme Mode). Toast copy verbatim. */}
+              <ToggleRow
+                label="Direction arrow"
+                hint="Show an arrow in front of your snake pointing where you are steering"
+                value={settings.directionArrow}
+                onToggle={(v) => {
+                  set({ directionArrow: v });
+                  toast(v ? 'Direction arrow on' : 'Direction arrow off');
+                }}
+              />
             </SettingsCard>
 
             {/* ── Audio (web Audio card) ── */}
@@ -475,6 +566,8 @@ export function SettingsModal({ visible, onClose }: SettingsModalProps) {
                 + Delete account + data-requests line ONLY; the native-only
                 Terms/Fair-Play/Refunds/Contact rows were removed for web
                 parity, ST3) ── */}
+            <PurchaseHistoryCard />
+
             <SettingsCard icon={ShieldCheckIcon} iconColor="#FBBF24" title="Legal & Data">
               <View style={styles.rowBetween}>
                 <View style={{ flex: 1 }}>
@@ -627,6 +720,21 @@ function makeStyles() {
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 40 },
   rowLabel: { fontWeight: '600', fontSize: 12 }, // text-xs font-semibold text-slate-300
   rowHint: { color: theme.info, fontSize: 11, marginTop: 2 }, // text-[11px] text-slate-500
+  purchaseRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(29,41,61,0.6)',
+    backgroundColor: 'rgba(2,6,23,0.5)',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  purchaseTitle: { color: theme.slate300, fontSize: 11, fontWeight: '600' },
+  purchaseDate: { color: theme.slate500, fontSize: 10, marginTop: 1 },
+  purchaseAmount: { fontSize: 11, fontWeight: '700', flexShrink: 0 },
   rowBetween: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   segRow: {
     flexDirection: 'row',

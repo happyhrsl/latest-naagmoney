@@ -27,6 +27,8 @@ import { SNAKE_RADIUS, CAMERA_BASE_ZOOM } from '@/lib/game/config';
 import { swapPictureOnSurface } from '@/lib/game/touch-input';
 import { getDemoSkin, type DemoSkinDef } from '@/lib/game/demo-skin-data';
 import type { PreviewVisibilityHandle } from '@/components/preview-visibility';
+import { isNeonSkinId, getNeonSkin } from '@/lib/game/neon-serpents';
+import { NeonSkinPreviewSurface } from '@/components/ShopSnakePreview';
 import {
   createDemoSim,
   stepDemoSim,
@@ -200,6 +202,17 @@ export function DemoShopPreview({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [skinId, segCount]);
+
+  // NEON SERPENTS: neon catalog ids (ns-* / nsx-*) are not demo skins — route
+  // them through the faithful neon pipeline (S2). Defensive: the shop's
+  // LivePreviewBox / ShopSnakePreview normally intercept neon ids before
+  // this component, so this branch only fires on direct neon usage.
+  if (skinId && isNeonSkinId(skinId)) {
+    const neonSkin = getNeonSkin(skinId);
+    if (neonSkin) {
+      return <NeonSkinPreviewSurface skin={neonSkin} visEntry={visEntry} />;
+    }
+  }
 
   return (
     <View style={styles.fill} pointerEvents="none">

@@ -5,7 +5,8 @@
 // ============================================================================
 // Faithful 1:1 port of the web's visual pipeline with the canvas2D → Skia
 // mapping documented in snake-paints.ts:
-//   • fixed-step path walk (step = max(bodyRadius*1.3, 4)/min(zoom,1))
+//   • fixed-step path walk (web bodyDrawStep :192-201 — zoom-scaled stride
+//     max(r*1.3, 4) with an 8px SCREEN floor + 160-segment screen-space cap)
 //   • 10%/frame smoothed maxSegs + 0.2/frame smoothed bot render offsets
 //   • walk distance cap viewportDiag/zoom + 500, per-segment culling (±40px)
 //   • continuous spine stroke (segRadius*1.6, α0.85)
@@ -33,11 +34,13 @@
 //   • remote snakes keep the SERVER's snake.color unless a skin resolves
 //     (web OnlineSnakeGame.tsx:1326-1337 parity)
 
+import { Platform } from 'react-native';
 import { Skia, PaintStyle, TileMode, BlendMode, StrokeCap, StrokeJoin, ClipOp } from '@shopify/react-native-skia';
 import type { SkCanvas, SkPaint, SkTypeface, SkPathBuilder, SkPath } from '@shopify/react-native-skia';
 import type { CamTransform } from './camera';
 import { w2sX, w2sY } from './camera';
-import { SEGMENT_SPACING } from './config';
+import { computeVisualBodyPx } from './config';
+import { effectivePerfMode, getSettings } from '@/lib/settings';
 import {
   fillPaint,
   strokePaint,
@@ -65,6 +68,19 @@ import {
 import type { PresetVisualProps } from './preset-visuals';
 import { getDemoSkin } from './demo-skin-data';
 import type { DemoSkinDef } from './demo-skin-data';
+// ── S2: Neon Serpents platform wiring ──
+// getNeonSkin resolves ns-*/nsx-* defs from S1's frozen catalog contract;
+// drawNeonSnake renders them through the Skia NMGfxCtx (skia-ctx.ts). The
+// neon-runtime import AUTO-INSTALLS the platform sprite factory (Skia on
+// native, DOM canvas on web) — required before any neon draw call.
+import { getNeonSkin, drawNeonSnake, invalidateNeonSpriteCaches, type NeonSkinDef } from './neon-serpents';
+import { invalidatePremiumSpriteCaches } from './neon-serpents-premium';
+import { installNeonSpriteFactory, getNeonGfxCtxForSkia } from './neon-runtime';
+
+// Idempotent — neon-runtime auto-installs at import, but an explicit call at
+// this module's eval guarantees the sprite factory exists before any neon
+// draw (S1's orbSprite/drawSphere lazily hit getNMSpriteFactory()).
+installNeonSpriteFactory();
 
 // ─── Constants (web render-snake-atlas.tsx / atlas.ts / config.ts) ──────────
 
@@ -74,6 +90,13 @@ const LEGENDARY_GLOW_SIZE = 16;
 export const SPAWN_PROTECTION_MS = 6000;
 const HEAD_LOOKBACK_PX = 5;
 const SMOOTH_SEGS_MAX = 1100;
+
+/** Minimum drawn body radius in SCREEN pixels (≈ 10px thick body) — web
+ *  render-snake-atlas.tsx:1243 `MIN_SNAKE_SCREEN_R = 5`. Every snake keeps a
+ *  readable on-screen thickness however far the camera zooms out for a giant
+ *  (owner: "small snakes should never look like a dotted line"). Visual only
+ *  — hitboxes are unchanged. Applied in drawSnakeSkia (:4398 web :1325). */
+export const MIN_SNAKE_SCREEN_R = 5;
 
 // ─── Snake structural view (both game/types.Snake and offline/types.Snake) ──
 
@@ -129,7 +152,8 @@ export interface SnakeRenderEnv {
   nameTypeface?: SkTypeface;
   /** exact id of THIS device's snake (web selfId) */
   selfSnakeId: string | null;
-  /** raw client steering angle for the heading echo (0.5 blend) */
+  /** raw client steering angle for the eyes / steering pointer / direction
+   *  arrow (web inputState parity; the 0.5-blend head echo was reverted) */
   selfInputAngle: number | null;
   /** real frame delta in SECONDS (web demoFrameDt clamps [0.001,0.05]) —
    *  drives demo trail spawn rate + animated pattern cadence. */
@@ -153,8 +177,19 @@ const _walkResult: WalkResult = {
   count: 0,
 };
 
+/** P7: Compute body draw step based on current radius and zoom — web
+ *  render-snake-atlas.tsx:192-201 EXACT (DESKTOP-LAG FIX 2026-12-11).
+ *  Ensures segments overlap for solid continuous look at any size/zoom.
+ *  ≥8px on screen: full world-space density (identical to the pre-regression
+ *  look). <8px: widen the stride so each drawn segment stays ≥8px on screen —
+ *  a zoomed-out camera draws ~half the segments, exactly like the original
+ *  NMVA's zoom-scaled stride that kept online mode smooth. Viewport culling
+ *  limits actual draw count so the extra segments are cheap. */
 export function bodyDrawStep(bodyRadius: number, zoom: number): number {
-  return Math.max(bodyRadius * 1.3, 4) / Math.min(zoom, 1);
+  const world = Math.max(bodyRadius * 1.3, 4);
+  const screen = world * zoom;
+  if (screen >= 8) return world;
+  return 8 / Math.max(zoom, 0.05);
 }
 
 export function walkPathFixedStep(
@@ -450,7 +485,6 @@ export function computeHeadFacingFromPath(
 }
 
 /** Web computeRenderAngle — continuous head rotation (renderPrevAngle lerp). */
-/** EXPORTED for scripts/phase3-app-jitter-verify.ts (head-rotation smoothing test). */
 export function computeRenderAngle(snake: RenderSnakeLike, alpha: number): number {
   if (alpha >= 1) return snake.angle;
   const prev = snake.renderPrevAngle ?? snake.prevAngle;
@@ -465,22 +499,13 @@ function lerpAngle(a: number, b: number, t: number): number {
   return a + d * t;
 }
 
-// ─── SELF ANGLE LEAN — RETIRED (app port of web 473acd38, self-prediction) ──
-// The PHASE-4 bounded lean chased (input − serverAngle) to mask the 90-220ms
-// snapshot delay; it saturated during sustained turns and decayed backward
-// when the server caught up — the reported shake. With the SelfPredictor the
-// rendered heading IS the live-input-driven local simulation (input applied
-// the same frame), so the diff the lean chased no longer exists. The function
-// is kept as a zero-return stub so call sites compile unchanged; the steering
-// pointer/eyes still track raw input via env.selfInputAngle (instant aiming).
-const SELF_LEAN_MAX_RAD = 0.25;
-let _selfLean = 0;
-let _selfLeanLastMs = -1;
-function updateSelfLean(baseAngle: number, inputAngle: number | null, timeMs: number): number {
-  void baseAngle; void inputAngle; void timeMs;
-  void SELF_LEAN_MAX_RAD; void _selfLean; void _selfLeanLastMs;
-  return 0;
-}
+// ─── SELF HEAD LEAN — REMOVED (web reverted with the self-predictor) ────────
+// The web retired the PHASE-1/4 head-lean echo together with the online
+// SelfPredictor (the manager agent is deleting the native predictor too):
+// the rendered self heading is now the server-rate-led interpolated angle
+// with NO lean toward live input. headFacing = pathFacing for every snake —
+// the steering pointer/eyes/direction arrow still track raw input via
+// env.selfInputAngle (instant aiming).
 
 // ─── Smoothing state (web _smoothSegs / _smoothOffsets) ─────────────────────
 
@@ -492,6 +517,9 @@ let _frameCounter = 0;
 /** Advance the per-frame counter (call once per built frame). */
 export function beginSnakeFrame(): void {
   _frameCounter++;
+  // Neon overlap-fade grid is per-frame (web rebuilds it every frame).
+  _overlapBuckets.clear();
+  if (_neonLookCache.size > 512) _neonLookCache.clear();
   if (_smoothSegs.size > SMOOTH_SEGS_MAX) {
     let toRemove = _smoothSegs.size - SMOOTH_SEGS_MAX;
     for (const key of _smoothSegs.keys()) {
@@ -538,6 +566,7 @@ export function clearSnakeRenderState(snakeId: string): void {
   _smoothSegs.delete(snakeId);
   _smoothOffsets.delete(snakeId);
   _bodyWalkFrame.delete(snakeId);
+  _neonLookCache.delete(snakeId);
   pupilSmoothMap.delete(snakeId);
   echoAngleMap.delete(snakeId);
   legendaryPools.delete(snakeId);
@@ -550,12 +579,18 @@ export function clearAllSnakeRenderState(): void {
   _smoothSegs.clear();
   _smoothOffsets.clear();
   _bodyWalkFrame.clear();
+  _neonLookCache.clear();
+  _overlapBuckets.clear();
   pupilSmoothMap.clear();
   echoAngleMap.clear();
   legendaryPools.clear();
   renderedLegendaryIds.clear();
   demoFxStates.clear();
   renderedDemoIds.clear();
+  // S2: neon sprite caches rebuild lazily — drop them with the rest of the
+  // per-match render state (the invalidation hook alongside this module's
+  // own reset path).
+  invalidateNeonRenderCaches();
 }
 
 // ─── Body-walk mirror (T53 killer-halo glue — web computeBodyWalkMirror) ────
@@ -682,6 +717,104 @@ function cachedDemoSkin(skinId: string): DemoSkinDef | null {
 
 /** The 10 default atlas skins by id (pattern painter inputs). */
 const atlasSkinById = new Map(DEFAULT_SKINS.map((s) => [s.id, s] as const));
+
+// ─── NEON SERPENTS (S2) — skin cache / look smoothing / overlap-fade grid ───
+
+/** Resolved Neon Serpents defs by skin id (ns-* / nsx-*). */
+const _neonCache = new Map<string, NeonSkinDef | undefined>();
+
+function cachedNeonSkin(skinId: string): NeonSkinDef | undefined {
+  let v = _neonCache.get(skinId);
+  if (v === undefined) {
+    v = getNeonSkin(skinId);
+    _neonCache.set(skinId, v);
+  }
+  return v;
+}
+
+/** Drop the cached neon defs + every baked neon sprite (theme change/reset). */
+export function invalidateNeonRenderCaches(): void {
+  _neonCache.clear();
+  invalidateNeonSpriteCaches();
+  invalidatePremiumSpriteCaches();
+}
+
+/** Per-snake smoothed eye look (web _smoothLookCache — render-snake-atlas). */
+const _neonLookCache = new Map<string, number>();
+
+// ── Overlap-fade grid (screen-space, per-frame — web render-snake-atlas
+//    :1009-1057 EXACT). Snakes draw in z order (smallest first, self LAST);
+//    each self draw queries segments already in the grid (lower z) and fades
+//    overlapping parts, then inserts its own visible segments for the next.
+
+const OVERLAP_CELL = 120;
+const _overlapBuckets = new Map<number, number[]>();
+
+function overlapKey(cx: number, cy: number): number {
+  return ((cx + 4096) << 14) | ((cy + 4096) & 0x3fff);
+}
+
+function insertOverlapPoint(sx: number, sy: number, r: number): void {
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(r)) return;
+  const k = overlapKey(Math.floor(sx / OVERLAP_CELL), Math.floor(sy / OVERLAP_CELL));
+  let b = _overlapBuckets.get(k);
+  if (!b) {
+    b = [];
+    _overlapBuckets.set(k, b);
+  }
+  b.push(sx, sy, r);
+}
+
+/** Web queryOverlapAlpha (:1022-1047): nearest-overlap fade 0.3..1 × base. */
+function queryOverlapAlpha(sx: number, sy: number, r: number, baseAlpha = 1): number {
+  if (_overlapBuckets.size === 0) return baseAlpha;
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(r)) return baseAlpha;
+  const pad = r + 70;
+  const cx0 = Math.floor((sx - pad) / OVERLAP_CELL);
+  const cx1 = Math.floor((sx + pad) / OVERLAP_CELL);
+  const cy0 = Math.floor((sy - pad) / OVERLAP_CELL);
+  const cy1 = Math.floor((sy + pad) / OVERLAP_CELL);
+  let best = 1;
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const b = _overlapBuckets.get(overlapKey(cx, cy));
+      if (!b || b.length === 0) continue;
+      for (let i = 0; i < b.length; i += 3) {
+        const dx = b[i]! - sx;
+        const dy = b[i + 1]! - sy;
+        const rr = (b[i + 2]! + r) * 0.85;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < rr * rr) {
+          const q = Math.sqrt(d2) / rr;
+          if (q < best) best = q;
+        }
+      }
+    }
+  }
+  return baseAlpha * (0.3 + 0.7 * best);
+}
+
+function neonRecordOverlapWalk(
+  headSX: number,
+  headSY: number,
+  walked: WalkResult,
+  sxs: Float64Array,
+  sys: Float64Array,
+  r: number,
+  vl: number,
+  vr: number,
+  vt: number,
+  vb: number,
+): void {
+  insertOverlapPoint(headSX, headSY, r);
+  const stride = walked.count > 60 ? 2 : 1;
+  for (let i = 0; i < walked.count; i += stride) {
+    const wx = walked.xs[i] ?? 0;
+    const wy = walked.ys[i] ?? 0;
+    if (wx < vl || wx > vr || wy < vt || wy > vb) continue;
+    insertOverlapPoint(sxs[i] ?? 0, sys[i] ?? 0, r);
+  }
+}
 
 // ─── Shape vocabulary (web cosmetics-utils resolveShapeStyle/drawSegmentShape)
 
@@ -4244,6 +4377,40 @@ export function drawDirectionPointerSkia(
   canvas.drawPath(builder.build(), fillPaint(`rgba(255, 255, 255, ${arrowAlpha.toFixed(2)})`));
 }
 
+// ─── Direction arrow (web drawDirectionArrow render-snake-atlas.tsx:637-661;
+// ─── drawn ONLY for self — atlas path :750 + fallback path :1205-1209) ─────
+
+/** Settings → "Direction arrow": a translucent arrow in front of your own
+ *  head pointing where you are steering (slither.io-style). Gated by the
+ *  `directionArrow` setting (default OFF). Skia port: translate/rotate to
+ *  the arrow tip, same vertex geometry as the web's canvas2D path. */
+export function drawDirectionArrowSkia(
+  canvas: SkCanvas,
+  hx: number,
+  hy: number,
+  headR: number,
+  angle: number,
+): void {
+  if (!getSettings().directionArrow || !Number.isFinite(angle)) return;
+  const dist = headR * 2.2 + 10;
+  const size = Math.max(7, headR * 0.9);
+  const cx = hx + Math.cos(angle) * dist;
+  const cy = hy + Math.sin(angle) * dist;
+  canvas.save();
+  canvas.translate(cx, cy);
+  canvas.rotate((angle * 180) / Math.PI, 0, 0);
+  const builder = Skia.PathBuilder.Make();
+  builder.moveTo(size, 0);
+  builder.lineTo(-size * 0.7, size * 0.75);
+  builder.lineTo(-size * 0.35, 0);
+  builder.lineTo(-size * 0.7, -size * 0.75);
+  builder.close();
+  canvas.drawPath(builder.build(), fillPaint('#ffffff', 0.75));
+  // web stroke: globalAlpha 0.75 × strokeStyle rgba(0,0,0,0.45)
+  canvas.drawPath(builder.build(), strokePaint('rgba(0, 0, 0, 0.45)', 1.5, 0.75));
+  canvas.restore();
+}
+
 // ─── Spawn shield (web :940-979 — rotating cyan double hexagon, 2s fade) ────
 
 export function drawSpawnShieldSkia(
@@ -4350,6 +4517,165 @@ function drawNameLabel(
   canvas.drawText(snake.name, nameX - measureTextCached(font, snake.name) / 2, nameY - descent, fillPaint('rgba(255, 255, 255, ' + nameAlpha.toFixed(2) + ')'), font);
 }
 
+// ─── NEON SERPENTS body (web render-snake-atlas.tsx renderNeonSerpentSnake
+//     :1087-1238 — S2 port; the mouse-look branch is omitted because touch
+//     devices steer by target angle — the same source the direction pointer
+//     and drawResponsiveEyesSkia already use) ──────────────────────────────
+
+const _neonSegX = new Float64Array(512);
+const _neonSegY = new Float64Array(512);
+let neonSegX = _neonSegX;
+let neonSegY = _neonSegY;
+
+/** Grow the module scratch segment buffers once (web :1120-1123 parity). */
+function neonSegBuffers(min: number): void {
+  if (neonSegX.length >= min) return;
+  neonSegX = new Float64Array(min + 64);
+  neonSegY = new Float64Array(min + 64);
+}
+
+function clampNeon(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function renderNeonSerpentSnake(
+  env: SnakeRenderEnv,
+  snake: RenderSnakeLike,
+  neonSkin: NeonSkinDef,
+  walked: WalkResult,
+  sxs: Float64Array,
+  sys: Float64Array,
+  wc: number,
+  headSX: number,
+  headSY: number,
+  headVisible: boolean,
+  segRadius: number,
+  headFacing: number,
+  steerAngle: number,
+  isSelf: boolean,
+  isFar: boolean,
+  zoom: number,
+  timeMs: number,
+  vl: number,
+  vr: number,
+  vt: number,
+  vb: number,
+): void {
+  const totalCount = wc + 1;
+  neonSegBuffers(totalCount);
+  // Sanitize: one non-finite coordinate (glitched snapshot frame / bad
+  // interpolation) would poison ALL downstream math — the neon engine's
+  // path-length loops terminate only on finite bounds. Web clients never
+  // feed Infinity (their inputs are DOM-derived); native guards here.
+  let lastX = Number.isFinite(neonSegX[0]) ? neonSegX[0]! : 0;
+  let lastY = Number.isFinite(neonSegY[0]) ? neonSegY[0]! : 0;
+  if (!Number.isFinite(neonSegX[0]) || !Number.isFinite(neonSegY[0])) {
+    neonSegX[0] = lastX;
+    neonSegY[0] = lastY;
+  }
+  for (let i = 0; i < wc; i++) {
+    const x = sxs[i] ?? 0;
+    const y = sys[i] ?? 0;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      lastX = x;
+      lastY = y;
+      neonSegX[i + 1] = x;
+      neonSegY[i + 1] = y;
+    } else {
+      neonSegX[i + 1] = lastX;
+      neonSegY[i + 1] = lastY;
+    }
+  }
+
+  // ── Look (web :1131-1164): self steers by the raw input angle; others by
+  //    angular velocity, both smoothed per snake id. All inputs sanitized —
+  //    an Infinity angle would never terminate the wrap loops below.
+  if (!Number.isFinite(headFacing)) headFacing = 0;
+  if (!Number.isFinite(steerAngle)) steerAngle = headFacing;
+  if (!Number.isFinite(snake.angle)) snake.angle = headFacing;
+  if (!Number.isFinite(snake.prevAngle)) snake.prevAngle = snake.angle;
+  const frames =
+    env.frameDtSec !== undefined && Number.isFinite(env.frameDtSec)
+      ? Math.max(1 / 240, Math.min(0.05, env.frameDtSec)) * 60
+      : 1;
+  let look: number;
+  if (isSelf) {
+    let tDiff = steerAngle - headFacing;
+    let guard = 0;
+    while (tDiff > Math.PI && guard++ < 4) tDiff -= Math.PI * 2;
+    while (tDiff < -Math.PI && guard++ < 8) tDiff += Math.PI * 2;
+    const targetLook = clampNeon(tDiff, -1.35, 1.35);
+    const prevLook = _neonLookCache.get(snake.id) ?? targetLook;
+    look = prevLook + (targetLook - prevLook) * (1 - Math.pow(0.25, frames));
+  } else {
+    let turnDiff = snake.angle - snake.prevAngle;
+    let guard = 0;
+    while (turnDiff > Math.PI && guard++ < 4) turnDiff -= Math.PI * 2;
+    while (turnDiff < -Math.PI && guard++ < 8) turnDiff += Math.PI * 2;
+    const targetLook = Math.abs(turnDiff) > 0.002 ? clampNeon(turnDiff * 14, -1.35, 1.35) : 0;
+    const prevLook = _neonLookCache.get(snake.id) ?? 0;
+    look = prevLook + (targetLook - prevLook) * (1 - Math.pow(0.6, frames));
+  }
+  if (_neonLookCache.size > 512) _neonLookCache.clear();
+  _neonLookCache.set(snake.id, look);
+
+  const highQuality = !isFar && !effectivePerfMode(); // AUTO-PERF: watchdog can degrade at runtime
+  const phase = timeMs * 0.018 + (snake.id.charCodeAt(0) || 0) * 0.7;
+
+  // ── Spawn shield (web :1348-1356 — BEFORE the body, real players only).
+  //    The shieldAlpha fade rides on overlapAlpha's baseAlpha (web :1195).
+  const spawnAge = timeMs - snake.spawnTime;
+  const shieldAlpha =
+    spawnAge < SPAWN_PROTECTION_MS && !snake.isBot
+      ? 0.5 + 0.5 * (spawnAge / SPAWN_PROTECTION_MS)
+      : 1;
+  if (spawnAge < SPAWN_PROTECTION_MS && headVisible && !isFar && !snake.isBot) {
+    drawSpawnShieldSkia(env.canvas, headSX, headSY, segRadius, zoom, spawnAge, timeMs);
+  }
+
+  const g = getNeonGfxCtxForSkia(env.canvas);
+  drawNeonSnake(g, {
+    segsX: neonSegX,
+    segsY: neonSegY,
+    count: totalCount,
+    r: segRadius,
+    headAngle: headFacing,
+    look,
+    boosting: snake.boosting,
+    phase,
+    timeSec: timeMs / 1000,
+    highQuality,
+    // Screen-space bounds + 60px margin (web :1180 — segments are screen px).
+    bounds: { x0: -60, y0: -60, x1: env.width + 60, y1: env.height + 60 },
+    skin: neonSkin,
+    st: neonSkin.st,
+    // PERF (web :1187-1195): fade queries gate to the self snake only; all
+    // snakes still RECORD their segments so the player's fade stays exact.
+    overlapAlpha:
+      isSelf && !isFar
+        ? (px: number, py: number, pr: number) => queryOverlapAlpha(px, py, pr, shieldAlpha)
+        : undefined,
+  });
+
+  // Record this snake's segments so higher-z snakes drawn later fade over it.
+  if (!isFar) {
+    neonRecordOverlapWalk(headSX, headSY, walked, sxs, sys, segRadius, vl, vr, vt, vb);
+  }
+
+  if (!headVisible) return;
+
+  // Direction arrow — self only (web :1205-1209; angle = steering input).
+  if (isSelf && !isFar) {
+    drawDirectionArrowSkia(env.canvas, headSX, headSY, segRadius * 1.05, steerAngle);
+  }
+
+  // Name label (web :1222-1237 — baseline segRadius*1.05 + 8·zoom above head;
+  // drawNameLabel owns the segRadius>3 / alpha-fade rules).
+  if (!isFar) {
+    drawNameLabel(env.canvas, env, snake, headSX, headSY, headSY - segRadius * 1.05 - 8 * zoom, segRadius, isSelf);
+  }
+}
+
 // ─── MAIN PIPELINE (web renderSnakeAtlas + renderSnakeFallback union) ───────
 
 export function drawSnakeSkia(
@@ -4378,10 +4704,22 @@ export function drawSnakeSkia(
   const atlasSkin = demoSkin || presetVis || patternVis ? undefined : atlasSkinById.get(snake.skinId);
 
   // ── Body length + step + smoothing ──
-  const logicalLen = snake.cachedBodyLength;
-  const visualLen = logicalLen * SEGMENT_SPACING;
+  // VISUAL LENGTH (web render-snake-atlas.tsx:1311): the drawn body length
+  // comes from `computeVisualBodyPx(snake.score)` (`40 + 12·m^0.6`) — the
+  // Neon Serpents visual formula the server hitbox walk uses — NOT from
+  // cachedBodyLength × SEGMENT_SPACING (the stale old-port product). The
+  // offline engine now derives its visuals from the same function, so both
+  // renderer paths stay aligned.
+  const visualLen = computeVisualBodyPx(snake.score);
   const step = bodyDrawStep(snake.bodyRadius, zoom);
-  const rawMaxSegs = Math.ceil(visualLen / step);
+  // Screen-space segment cap (web :1318): bounds the pathological close-zoom
+  // giant case — ≤160 *visible* segments no matter how big the body is.
+  // Segment OVERLAP is preserved (step ≤ r*1.3), so the body still looks
+  // solid — identical visuals, a fraction of the draw calls. Native keeps
+  // the shrink-only 10%/frame lerp (web's PHANTOM-DEATH FIX) on the capped
+  // target: growth snaps, shrink lags safely, and the T53 killer-halo
+  // body-walk mirror (_smoothSegs consumer) keeps its stamp.
+  const rawMaxSegs = Math.min(160, Math.max(8, Math.ceil(visualLen / step)));
   const maxSegs = getSmoothedMaxSegs(snake.id, rawMaxSegs);
 
   // ── Head-visibility cull (web outer cull margin visualLen + 100) ──
@@ -4395,7 +4733,10 @@ export function drawSnakeSkia(
   if (headWx < viewLeft - cullMargin || headWx > viewRight + cullMargin) return;
   if (headWy < viewTop - cullMargin || headWy > viewBottom + cullMargin) return;
 
-  const segRadius = snake.bodyRadius * zoom;
+  // Every snake keeps a readable on-screen thickness however far the camera
+  // zooms out for a giant (owner: "small snakes should never look like a
+  // dotted line"). Visual only — hitboxes are unchanged. (web :1322-1325)
+  const segRadius = Math.max(snake.bodyRadius * zoom, MIN_SNAKE_SCREEN_R);
 
   // ── Interpolation offset (renderOff) ──
   const { offX: renderOffX, offY: renderOffY } = computeRenderOffset(snake, env, false);
@@ -4455,20 +4796,15 @@ export function drawSnakeSkia(
   // angles; online adapters carry the snapshot-blended angle. The old
   // RIGID-HEAD path-chord probe updated only at tick rate — visible head-tilt
   // snapping while the body glided (the offline "shaking" report).
-  // ── PHASE-1 ONLINE SELF echo still leans the self head toward live input.
+  // WEB REVERT (with the self-predictor retirement): the PHASE-1/4 self
+  // head-lean echo is GONE — headFacing = pathFacing for self too. See the
+  // SELF HEAD LEAN comment block above.
   const pathFacing = renderAngle;
-  // ── PHASE-4 (owner 2026-12-07): replaces the PHASE-1 0.5 echo — see the
-  // updateSelfLean comment above. headFacing = server-rate led angle + lean;
-  // the pointer/eyes steerAngle = RAW live input (the arrow must point where
-  // you steer — web parity: playerAdapter.targetAngle = inputState.targetAngle).
-  const selfLean = isSelf
-    ? updateSelfLean(snake.angle, env.selfInputAngle, timeMs)
-    : 0;
-  const headFacing =
-    isSelf && env.selfInputAngle !== null && Number.isFinite(env.selfInputAngle)
-      ? pathFacing + selfLean
-      : pathFacing;
+  const headFacing = pathFacing;
 
+  // Steering angle for eyes / pointer / direction arrow = RAW live input
+  // (the arrow must point where you steer — web parity:
+  // playerAdapter.targetAngle = inputState.targetAngle).
   const steerAngle =
     isSelf && env.selfInputAngle !== null && Number.isFinite(env.selfInputAngle)
       ? (env.selfInputAngle as number)
@@ -4483,6 +4819,33 @@ export function drawSnakeSkia(
   for (let i = 0; i < wc; i++) {
     screenWalk.xs[i] = w2sX(walked.xs[i] ?? 0, env.ct) + renderOffX;
     screenWalk.sys[i] = w2sY(walked.ys[i] ?? 0, env.ct) + renderOffY;
+  }
+
+  // ── 1. NEON SERPENTS (web :1367-1377 — resolves FIRST, before demo skins;
+  //    ns-*/nsx-* ids dispatch through the ported Neon Serpents pipeline via
+  //    the Skia NMGfxCtx — same Skia canvas, no second surface) ──
+  // WEB-EXPORT GUARD: on the Expo-web export the renderer runs in software
+  // (SwiftShader) — the sustained neon draw (60fps × sphere-sheet blits +
+  // glow spines × ~300 snakes) starves the raster process and kills the
+  // renderer tab within ~30s, regardless of which snake is gated. The SHOP
+  // (static previews) proves the pipeline itself is correct and 1:1.
+  // → Native devices (GPU Skia — the actual product): FULL neon parity,
+  //   self + bots, exactly like the website.
+  // → Web export (dev/test surface): every snake draws the classic gradient
+  //   path with the skin's own colors (neon defs feed body/head colors into
+  //   the registry), keeping matches stable everywhere.
+  const neonSkin =
+    Platform.OS === 'web' ? undefined : cachedNeonSkin(snake.skinId);
+  if (neonSkin) {
+    renderNeonSerpentSnake(
+      env, snake, neonSkin, walked, screenWalk.xs, screenWalk.sys, wc,
+      headSX, headSY, headVisible, segRadius, headFacing, steerAngle,
+      isSelf, isFar, zoom, timeMs, vl, vr, vt, vb,
+    );
+    // Carried-chips pill is game UI, not skin art — the web online caller
+    // draws it for every real player regardless of skin tech.
+    drawChipsPill(env, snake, headSX, headSY, headVisible);
+    return;
   }
 
   // ── DEMO SKIN: faithful demo pipeline take-over (web :1028-1060) ──
@@ -4564,6 +4927,9 @@ export function drawSnakeSkia(
       drawResponsiveEyesSkia(env.canvas, headSX, headSY, headFacing, steerAngle, headDrawR, snake.boosting, snake.id, timeMs, env.frameDtSec);
       if (isSelf) {
         drawDirectionPointerSkia(env.canvas, headSX, headSY, renderAngle, steerAngle, headDrawR, snake.boosting);
+        // Direction arrow — settings toggle, self only (web :750 — drawn
+        // right after the eyes in the demo take-over path).
+        drawDirectionArrowSkia(env.canvas, headSX, headSY, headDrawR, steerAngle);
       }
       drawNameLabel(env.canvas, env, snake, headSX, headSY, headSY - segRadius * 2 * 1.05 - 8 * zoom, segRadius, isSelf);
     }
@@ -4910,6 +5276,13 @@ export function drawSnakeSkia(
     // Direction pointer — self only
     if (isSelf) {
       drawDirectionPointerSkia(env.canvas, headSX, headSY, renderAngle, steerAngle, drawR, snake.boosting);
+    }
+
+    // Direction arrow — settings toggle, self only, never for far LOD bots
+    // (web :1205-1209 — drawn right after the head block, before cosmetics;
+    // angle = raw steering input ?? targetAngle, i.e. steerAngle here).
+    if (isSelf && !isFar) {
+      drawDirectionArrowSkia(env.canvas, headSX, headSY, segRadius * 1.05, steerAngle);
     }
 
     // Responsive eyes — P8: skipped for far LOD bots (web :1904)

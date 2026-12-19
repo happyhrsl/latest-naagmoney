@@ -5,8 +5,9 @@
 //   themed background (base + world-locked pattern) → food (fill + border) →
 //   snakes (FULL web render-snake-atlas pipeline via snake-render-core:
 //   spine, gradient segments, patterns/shapes, eyes, boost FX, spawn shields,
-//   name labels) → white→green own extraction ring → killer red-glow
-//   highlight (body-walk mirror) → minimap.
+//   name labels; sorted biggest-BOTTOM/smallest-TOP, player always last) →
+//   cyan→emerald extraction ring (web drawExtractRingGraphic spec) → killer
+//   red-glow highlight (body-walk mirror) → minimap.
 // The offline GameState comes from src/lib/offline/engine.ts (1:1 port of the
 // web engine), so every field drawn here is the same value the web draws.
 
@@ -22,7 +23,6 @@ import { getWebTypeface } from '@/game/skia-web-typefaces';
 import {
   fillPaint,
   strokePaint,
-  additiveFillPaint,
   labelFont,
   measureTextCached,
 } from '@/lib/game/snake-paints';
@@ -46,6 +46,13 @@ import type { BackgroundTheme } from '@/lib/game/background-themes';
 // PERF FOOD-CULL: spatial-hash visibility query (web GameCanvas parity — the
 // render loop used to iterate the FULL 20K food array every frame).
 import { queryVisibleFoods } from '@/lib/offline/engine';
+
+// Reusable snake draw-order scratch (web GameCanvas _offlineOrderScratch
+// parity — GameCanvas.tsx:34/:722): cleared per frame, never reallocated in
+// the hot loop. Sorted ascending by za = isPlayer ? 1e12 : -score so the
+// biggest snakes draw first (bottom), the smallest on top, and the player
+// (za = 1e12) is ALWAYS last.
+const _offlineDrawOrder: Snake[] = [];
 
 export interface OfflineRenderExtras {
   /** monotonically increasing seconds for animations */
@@ -243,37 +250,15 @@ export class SkiaOfflineRenderer {
       if (arr.length === 0) continue;
       const paint = fillPaint(color);
       const border = strokePaint(borderForFoodColor(color), borderWidth);
-      // NEON SERPENTS (owner 2026-12-10): additive 3-layer glow per orb —
-      // halo 2.8r α.16 + mid glow 1.9r α.34 + white specular dot, with the
-      // reference build's breathing pulse (web renderer.ts orbSprite parity).
-      const halo = additiveFillPaint(color, 0.16);
-      const mid = additiveFillPaint(color, 0.34);
       for (let j = 0; j < arr.length; j += 3) {
-        const sx = arr[j]!;
-        const sy = arr[j + 1]!;
-        const r = arr[j + 2]!;
-        if (r >= 2) {
-          const pulse = 1 + 0.07 * Math.sin(timeMs * 0.004 + sx * 0.05 + sy * 0.03);
-          canvas.drawCircle(sx, sy, r * 2.8 * pulse, halo);
-          canvas.drawCircle(sx, sy, r * 1.9 * pulse, mid);
-        }
-        canvas.drawCircle(sx, sy, r * 1.1, paint);
-        canvas.drawCircle(sx, sy, r * 1.1, border);
-      }
-    }
-    // White specular dots (one cached paint, batched after all cores).
-    {
-      const spec = fillPaint('#ffffff', 0.85);
-      for (const arr of buckets.values()) {
-        for (let j = 0; j < arr.length; j += 3) {
-          const r = arr[j + 2]!;
-          if (r < 2) continue;
-          canvas.drawCircle(arr[j]! - r * 0.18, arr[j + 1]! - r * 0.18, r * 0.5, spec);
-        }
+        canvas.drawCircle(arr[j], arr[j + 1], arr[j + 2], paint);
+        canvas.drawCircle(arr[j], arr[j + 1], arr[j + 2], border);
       }
     }
 
-    // ── Snakes (bots first, player last — web draw order) ──────────────────
+    // ── Snakes (web GameCanvas.tsx:733-741 draw order — biggest drawn FIRST
+    //    (bottom), smaller ones on top, player ALWAYS last; owner fix for
+    //    "the snake under another snake is always hidden") ──────────────────
     // PERF SNAKE-CULL (web GameCanvas parity): bots are culled with a
     // body-aware margin so long snakes don't pop in/out at the viewport edge.
     const player = state.player;
@@ -297,21 +282,33 @@ export class SkiaOfflineRenderer {
       selfInputAngle: null, // offline heads steer at 60Hz — no echo needed
       frameDtSec: extras.frameDtSec,
     };
+    // Collect the culled snakes into the reusable module scratch (zero
+    // hot-loop allocation — web _offlineOrderScratch parity), sort ascending
+    // by za = isPlayer ? 1e12 : -score (player lands last at 1e12), draw in
+    // order. The player is part of the same pass — no separate self draw.
+    _offlineDrawOrder.length = 0;
     for (const s of state.snakes.values()) {
-      if (s === player || !s.alive) continue;
-      const margin = s.cachedBodyLength * SEGMENT_SPACING + baseMargin;
-      if (
-        s.path.headX < vpLeft - margin || s.path.headX > vpRight + margin ||
-        s.path.headY < vpTop - margin || s.path.headY > vpBottom + margin
-      ) {
-        continue;
+      if (!s.alive) continue;
+      if (s !== player) {
+        const margin = s.cachedBodyLength * SEGMENT_SPACING + baseMargin;
+        if (
+          s.path.headX < vpLeft - margin || s.path.headX > vpRight + margin ||
+          s.path.headY < vpTop - margin || s.path.headY > vpBottom + margin
+        ) {
+          continue;
+        }
       }
-      drawSnakeSkia(s as unknown as RenderSnakeLike, env);
+      _offlineDrawOrder.push(s);
     }
-    if (player && player.alive) {
+    _offlineDrawOrder.sort((a, b) => {
+      const za = a.isPlayer ? 1e12 : -a.score;
+      const zb = b.isPlayer ? 1e12 : -b.score;
+      return za - zb;
+    });
+    for (let i = 0; i < _offlineDrawOrder.length; i++) {
       // Offline self: the engine's snake carries the local skin id; the core
       // resolves custom-lab segments + preset visuals exactly like the web.
-      drawSnakeSkia(player as unknown as RenderSnakeLike, env);
+      drawSnakeSkia(_offlineDrawOrder[i] as unknown as RenderSnakeLike, env);
     }
 
     // NOTE: state.stars is deliberately NOT drawn in-world — the web offline
@@ -359,44 +356,20 @@ export class SkiaOfflineRenderer {
       }
     }
 
-    // ── Own extraction ring (white→green — web lib/snake/extraction.ts
-    //    drawExtractRing :147-206 exact port, replacing the old gold arc) ────
+    // ── Own extraction ring — Skia port of the NEW web drawExtractRingGraphic
+    //    spec (src/lib/offline/extraction.ts NATIVE NOTE names this function
+    //    as the porting target; replaces the old white→green ring). ──────────
     if (extras.extractProgress > 0 && player && player.alive) {
-      const progress = Math.max(0, Math.min(1, extras.extractProgress));
-      // Web extraction.ts:147-161 — pin the ring to the VISIBLE (alpha-
-      // interpolated + extrapolated) head, not the raw tick head, so it
-      // never wobbles against the rendered body.
+      // Web drawExtractRing (:242-258) — pin the ring to the VISIBLE
+      // (alpha-interpolated + extrapolated) head, not the raw tick head, so
+      // it never wobbles against the rendered body.
       const prevX = Number.isFinite(player.prevHeadX) ? player.prevHeadX : player.path.headX;
       const prevY = Number.isFinite(player.prevHeadY) ? player.prevHeadY : player.path.headY;
       const hx = w2sX(prevX + (player.path.headX - prevX) * env.alpha + (player.extrapX || 0), ct);
       const hy = w2sY(prevY + (player.path.headY - prevY) * env.alpha + (player.extrapY || 0), ct);
-      const zoom = ct.zoom;
-      const ringRadius = (player.bodyRadius + 10) * zoom;
-
-      // Outer backing ring for visibility on light/bright arena backgrounds
-      canvas.drawCircle(hx, hy, ringRadius, strokePaint('rgba(0, 0, 0, 0.45)', 4 * zoom));
-      // Background ring
-      canvas.drawCircle(hx, hy, ringRadius, strokePaint('rgba(255, 255, 255, 0.25)', 2.5 * zoom));
-
-      // Progress arc: white → green (web's exact rgb mix), round cap
-      const r = Math.round(255 - progress * 150);
-      const g = Math.round(255 * progress + 200 * (1 - progress));
-      const b = Math.round(255 * (1 - progress));
-      const arcPaint = strokePaint(`rgb(${r}, ${g}, ${b})`, 3.5 * zoom);
-      const arc = Skia.PathBuilder.Make()
-        .addArc(Skia.XYWHRect(hx - ringRadius, hy - ringRadius, ringRadius * 2, ringRadius * 2), -90, 360 * progress)
-        .build();
-      canvas.drawPath(arc, arcPaint);
-
-      // Percentage text with dark outline for 100% contrast on all backgrounds
-      const pct = `${Math.floor(progress * 100)}%`;
-      canvas.save();
-      canvas.translate(hx, hy - ringRadius - 10 * zoom);
-      canvas.scale(zoom, zoom);
-      const tw = fonts.label.measureText(pct).width;
-      canvas.drawText(pct, -tw / 2, 0, strokePaint('rgba(0, 0, 0, 0.85)', 3 / zoom), fonts.label);
-      canvas.drawText(pct, -tw / 2, 0, fillPaint('#ffffff'), fonts.label);
-      canvas.restore();
+      this.drawExtractRingGraphic(
+        canvas, fonts, hx, hy, player.bodyRadius, ct.zoom, extras.extractProgress, true,
+      );
     }
 
     // ── Classic drag-to-steer feedback (web GameCanvas.tsx:617-650) ────────
@@ -406,6 +379,64 @@ export class SkiaOfflineRenderer {
     this.drawMinimap(canvas, state, extras, fonts);
 
     return this.recorder.finishRecordingAsPicture();
+  }
+
+  // ─── Extraction ring (web lib/snake/extraction.ts drawExtractRingGraphic) ──
+  // 1:1 Skia port of the canvas reference implementation — every metric below
+  // is web-exact (the extraction.ts NATIVE NOTE lists exactly these: ring
+  // radius/width ramp, cyan→emerald arc mix, typography scale).
+
+  private drawExtractRingGraphic(
+    canvas: SkCanvas,
+    fonts: RenderFonts,
+    sx: number,
+    sy: number,
+    bodyRadius: number,
+    zoom: number,
+    progress: number,
+    isSelf: boolean,
+  ): void {
+    const safeR = Number.isFinite(bodyRadius) && bodyRadius > 0 ? bodyRadius : 9;
+    const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const headScrR = Math.max(10, safeR * safeZoom);
+    const ringRadius = Math.max(28, headScrR * 1.65 + 14);
+    const ringWidth = Math.max(6, Math.min(18, headScrR * 0.42 + 4));
+    const p = Math.max(0, Math.min(1, progress));
+
+    // Heavy dark outer backing track for crisp contrast on dark/light backgrounds
+    canvas.drawCircle(sx, sy, ringRadius, strokePaint('rgba(0, 0, 0, 0.72)', ringWidth + 4));
+    // Subtle base ring
+    canvas.drawCircle(sx, sy, ringRadius, strokePaint('rgba(255, 255, 255, 0.28)', ringWidth));
+
+    // Progress arc: bright cyan-white → vibrant neon emerald as extraction
+    // completes (web rgb mix, 12 o'clock start). Round cap; the canvas
+    // shadowBlur glow is mirrored as one wider low-alpha stroke under the
+    // crisp arc (the same zero-blur-filter idiom as the killer glow above).
+    const r = Math.round(180 * (1 - p) + 34 * p);
+    const g = Math.round(255 * (1 - p) + 235 * p);
+    const b = Math.round(255 * (1 - p) + 110 * p);
+    const arcColor = `rgb(${r}, ${g}, ${b})`;
+    const arc = Skia.PathBuilder.Make()
+      .addArc(Skia.XYWHRect(sx - ringRadius, sy - ringRadius, ringRadius * 2, ringRadius * 2), -90, 360 * p)
+      .build();
+    canvas.drawPath(arc, strokePaint(arcColor, ringWidth + Math.max(8, ringWidth * 1.4), 0.28, true));
+    canvas.drawPath(arc, strokePaint(arcColor, ringWidth, 1, true));
+
+    // Big bold readable percentage number above the ring (never shrinks into
+    // oblivion): clamp(16 + headScrR*0.55, 20, 36)px, weight 900 (native: the
+    // bold mono face), heavy dark outline, white for self / emerald for other
+    // extractors ('EXTRACTING n%' — the offline screen only draws self, the
+    // other-extractor branch mirrors the web for future reuse).
+    const pct = Math.min(100, Math.max(0, Math.floor(p * 100)));
+    const fontPx = Math.round(Math.max(20, Math.min(36, 16 + headScrR * 0.55)));
+    const label = isSelf ? `${pct}%` : `EXTRACTING ${pct}%`;
+    const textMidY = sy - ringRadius - ringWidth * 0.5 - Math.max(12, fontPx * 0.65);
+    const font = labelFont(fonts.boldTypeface ?? fonts.labelTypeface, fontPx);
+    drawCenteredTextMiddle(
+      canvas, font, label, sx, textMidY,
+      strokePaint('rgba(0, 0, 0, 0.92)', Math.max(4, Math.round(fontPx * 0.24))),
+    );
+    drawCenteredTextMiddle(canvas, font, label, sx, textMidY, fillPaint(isSelf ? '#ffffff' : '#4ade80'));
   }
 
   // ─── Classic drag steering viz (web GameCanvas.tsx:617-650 port) ───────────

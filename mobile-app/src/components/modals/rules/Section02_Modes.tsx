@@ -14,7 +14,7 @@ export function Section02_Modes() {
           <Bullets
             items={[
               <>
-                <S>Chip Buy-In:</S> Deducts buy-in from your banked chips into carried match chips.
+                <S>Chip Arena Entry:</S> Deducts Arena Entry from your banked chips into carried match chips.
               </>,
               <>
                 <S>Real Players:</S> Live PvP with real opponents and leaderboard rankings.
@@ -45,7 +45,7 @@ export function Section02_Modes() {
           <Bullets
             items={[
               <>
-                <S>100% FREE:</S> Zero chip cost. No buy-in, no ad gate.
+                <S>100% FREE:</S> Zero chip cost. No Arena Entry, no ad gate.
               </>,
               <>
                 <S>AI Bots:</S> Up to 500 bots of varied sizes — auto-scaled to your device (weaker phones get ~350, desktops the full crowd) so practice stays smooth everywhere.
@@ -132,13 +132,13 @@ export function Section02_Modes() {
               <S>Live Online Counts:</S> Each online tier shows real players right now out of the 500-slot arena cap (em dash before the count loads). It excludes the 500 AI bots.
             </>,
             <>
-              <S>Unaffordable Tiers:</S> Buy-in turns red when your bank can't cover it, the button reads <S>STAKE AMOUNT EXCEEDS BANK</S>, and entering shows an insufficient-chips warning.
+              <S>Unaffordable Tiers:</S> Arena Entry turns red when your bank can't cover it, the button reads <S>STAKE AMOUNT EXCEEDS BANK</S>, and entering shows an insufficient-chips warning.
             </>,
             <>
               <S>Detail Card:</S> Desktop shows a sticky detail card (stake, extraction, bot population, live players, XP multiplier); mobile expands the same details inline when you tap a tier.
             </>,
             <>
-              <S>Online Join:</S> BUY IN ARENA deducts the buy-in from your banked chips into carried match chips — after the pre-join ad gate (one rewarded ad unlocks 10 minutes of entries; Ad-Free Pass holders and Jade Corridor Virtual Tickets skip it entirely, see the <S>Ad-Free Pass & Virtual Tickets</S> section below).
+              <S>Online Join:</S> BUY IN ARENA deducts the Arena Entry from your banked chips into carried match chips — after the pre-join ad gate (one rewarded ad unlocks 10 minutes of entries; Ad-Free Pass holders and Jade Corridor Virtual Tickets skip it entirely, see the <S>Ad-Free Pass & Virtual Tickets</S> section below).
             </>,
             <>
               <S>Offline Join:</S> START PRACTICE MODE (FREE) drops you straight in — no gate, no ad, no cost.
@@ -152,7 +152,7 @@ export function Section02_Modes() {
       {/* ================================================================= */}
       <InfoCard title="⚔️ Arena Tiers — 30 Competitive Tiers (10c → 1B)" accent="text-info">
         <RuleTable
-          columns={['#', 'Tier', 'Buy-In', 'Bots', 'XP Multi', 'Difficulty']}
+          columns={['#', 'Tier', 'Arena Entry', 'Bots', 'XP Multi', 'Difficulty']}
           widths={[0.7, 1.8, 1.5, 0.7, 0.9, 1.4]}
           rows={ARENA_TIERS.map((tier, i) => [
             <TC key="n" c={tier.accentColor} bold>
@@ -176,7 +176,7 @@ export function Section02_Modes() {
 
       <InfoCard title="🎯 Practice Tiers (3 Free Tiers — Up to 500 Bots Each, Device-Scaled)" accent="text-amber-300">
         <RuleTable
-          columns={['Tier', 'Buy-In', 'Bots', 'XP Multi', 'Difficulty']}
+          columns={['Tier', 'Arena Entry', 'Bots', 'XP Multi', 'Difficulty']}
           widths={[1.8, 1.0, 0.8, 1.0, 1.3]}
           rows={PRACTICE_TIERS.map((tier) => [
             <TC key="t" c={tier.accentColor} bold>

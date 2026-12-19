@@ -16,13 +16,13 @@
 // NaN), the server flags (passActive/windowActive/needsAd) stay authoritative
 // for decisions, and a 1s ticker drives the web-parity countdown
 // ("free joins for m:ss"). Web join-gate-modal.tsx parity also added:
-//   · buy-in affordability guard — the join button is HIDDEN entirely when
+//   · Arena Entry affordability guard — the join button is HIDDEN entirely when
 //     bankedChips < buyIn (web copy verbatim: "STAKE AMOUNT EXCEEDS BANK",
 //     "Insufficient chips to enter this arena! Claim daily rewards or play
 //     lower stakes to rebuild."), except the Jade Corridor ticket path
 //     ("Join with Ticket (N) — free entry").
-//   · "Online · Buy-in Xc" header line under the arena name.
-//   · post-ad auto-proceed only happens when the buy-in is coverable; with
+//   · "Online · Arena Entry Xc" header line under the arena name.
+//   · post-ad auto-proceed only happens when the Arena Entry is coverable; with
 //     insufficient chips the player stays in the gate (window now active).
 // NOTE (ATT): the web flow calls requestAttIfNeeded() (@/lib/att) before the
 // first rewarded ad on iOS. This app has NO ATT helper (verified: no lib/att,
@@ -198,7 +198,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
   // Web parity: Jade Corridor ticket path — free entry (no buyIn, no ad),
   // keyed off the arena lookup so regional ids ("tier-8:EU") qualify too.
   const ticketOk = gate !== null && isJade && (gate.tickets ?? 0) > 0 && useTicket !== false;
-  // Affordability guard (web parity): the buy-in join is offered only when
+  // Affordability guard (web parity): the Arena Entry join is offered only when
   // bankedChips >= buyIn (or a Jade ticket covers it).
   const canAfford = bankedChips >= buyIn;
   // proceed()/runAdFlow() read these synchronously (stable identities)
@@ -325,7 +325,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
     //    (The old native order offered a direct JOIN ARENA while needsAd was
     //    true, so the game server answered every join with 'ad_required' —
     //    that dead-end was the online-mode failure.)
-    //  · With pass/window active (or no ad needed) an affordable buy-in shows
+    //  · With pass/window active (or no ad needed) an affordable Arena Entry shows
     //    the enabled JOIN ARENA.
     if (ticketOk && (!canAfford || (!adFreeActive && !windowActive))) {
       return { label: `JOIN WITH TICKET (${gate.tickets ?? 0}) — FREE ENTRY`, onPress: proceed };
@@ -334,7 +334,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
       return { label: 'WATCH AD TO UNLOCK 10 MIN', onPress: () => void runAdFlow() };
     }
     if (canAfford) return { label: 'JOIN ARENA', onPress: proceed };
-    // Web parity: no join button when the buy-in is unaffordable (hidden, not
+    // Web parity: no join button when the Arena Entry is unaffordable (hidden, not
     // merely disabled) — the player sees the insufficient-chips notice below.
     return null;
   })();
@@ -349,9 +349,9 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
         <Pressable style={StyleSheet.absoluteFill} onPress={requestClose} />
         <View style={styles.card}>
           <Text style={styles.title}>{arenaName}</Text>
-          {/* Web header parity: "Online · Buy-in Xc" */}
+          {/* Web header parity: "Online · Arena Entry Xc" */}
           {arena ? (
-            <Text style={styles.arenaMeta}>Online · Buy-in {arena.buyIn.toLocaleString()}c</Text>
+            <Text style={styles.arenaMeta}>Online · Arena Entry {arena.buyIn.toLocaleString()}c</Text>
           ) : null}
           {loading ? <Loading label="CHECKING GATE…" /> : null}
 
@@ -421,7 +421,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
                 </View>
               )}
 
-              {/* Web parity: join hidden when the buy-in exceeds the bank and
+              {/* Web parity: join hidden when the Arena Entry exceeds the bank and
                   no Jade ticket covers it. Web copy verbatim. */}
               {!loading && !busy && primary === null ? (
                 <View style={styles.insufficientBlock}>
@@ -430,7 +430,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
                     Insufficient chips to enter this arena! Claim daily rewards or play lower stakes to rebuild.
                   </Text>
                   <Text style={styles.insufficientMeta}>
-                    Bank {bankedChips.toLocaleString()}c · Buy-in {buyIn.toLocaleString()}c
+                    Bank {bankedChips.toLocaleString()}c · Arena Entry {buyIn.toLocaleString()}c
                   </Text>
                 </View>
               ) : null}
@@ -448,7 +448,7 @@ export function JoinGateModal({ arenaId, useTicket, visible, onClose, onProceed,
                       <Text style={styles.goAdFreeText}>Go Ad-Free — passes from $1.19 + free tickets</Text>
                     </Pressable>
                   ) : null}
-                  {/* Web renders the buy-in Join button DISABLED with the
+                  {/* Web renders the Arena Entry Join button DISABLED with the
                       explainer label while the ad gate stands. */}
                   {canAfford ? (
                     <Pressable style={styles.joinDisabledBtn} disabled>

@@ -16,91 +16,69 @@ export const ARENA_GRID_SIZE = 100;
 // 2. MOVEMENT — speed, turning, growth, length caps
 // ============================================================================
 
-/** Base movement speed (pixels per tick at 60fps) — 0.75 × 60 = 45 px/s
- *  NEON SERPENTS FEEL (owner 2026-12-10): raised with the server retune by the
- *  same 1.92× factor (0.75 × 2.4/1.25 = 1.44 px/tick = 86 px/s) so the phone
- *  keeps its deliberate view-proportional pacing (~0.6× of the desktop world
- *  speed — smaller screens show less world at the same zoom). */
-export const BASE_SPEED = 1.44;
+/** Base movement speed (pixels per tick at 60fps) — 1.25 × 60 = 75 px/s
+ *  2026-12-03 owner tuning: "normal 25 px/s, boost 50 px/s" was measured against
+ *  a WRONG earlier report (real speed was 96 px/s, not 32). This value applies
+ *  the SAME slowdown RATIO the owner asked for (25/32 = 0.78125): 96 → 75 px/s. */
+export const BASE_SPEED = 3.0;
 
-/** Speed while boosting (pixels per tick at 60fps) — 2.3× base (Neon Serpents
- *  BOOST_MULT = 2.3): 3.31 × 60 = 199 px/s. */
-export const BOOST_SPEED = 3.31;
+/** Speed while boosting (pixels per tick at 60fps) — Neon Serpents 3.0 × 2.3 = 6.9 px/tick (414 px/s). */
+export const BOOST_SPEED = 6.9;
 
-/** Neon Serpents mass-based turn rate — rad per 60Hz tick. Lockstep instance
- *  of venom-arena-server/src/lib/snake/config.ts computeTurnRate (same
- *  formula; offline applies it directly per 60Hz tick). */
-export function computeTurnRate(score: number): number {
-  return Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(score, 0)) / 55));
-}
+/** Genre-standard MINIMUM TURN RADIUS (world px) — kept for config compat;
+ *  steering uses Neon Serpents crisp turnRate(m) = max(0.035, 0.11 / (1 + sqrt(m)/55)). */
+export const MIN_TURN_RADIUS_BASE = 28;
 
-/** Multiplier on the minimum turn radius WHILE BOOSTING. Was hardcoded 1.35 in
- *  both moveSnake implementations; 2026-12-07 owner report "turn while boosting
- *  is not that accurate" → boost now turns EXACTLY as tight as normal speed.
- *  MUST stay identical to venom-arena-server/src/lib/snake/config.ts. */
-export const BOOST_TURN_RADIUS_MULT = 1.0;
+/** The min turn radius floor grows with body size (tested invariant). */
+export const MIN_TURN_RADIUS_PER_BODY_RADIUS = 2.2;
 
-/** Genre-standard MINIMUM TURN RADIUS (world px) — the tightest circle any
- *  snake can hold, at ANY speed. The per-tick turn cap is derived FROM this
- *  radius (maxTurn = speed / minTurnRadius), exactly like the classic .io
- *  arenas: boosting makes you faster, not tighter. */
-export const MIN_TURN_RADIUS_BASE = 10;
+/** Hard cap on grown turn radius. */
+export const MAX_TURN_RADIUS = 100;
 
-/** The min turn radius floor grows with body size: radius = max(BASE,
- *  PER_BODY_RADIUS × bodyRadius), then CAPPED at MAX_TURN_RADIUS. 2.2 →
- *  minimum circle diameter ≈ 4.4 body widths — a visibly wide coil,
- *  never a hairpin. */
-export const MIN_TURN_RADIUS_PER_BODY_RADIUS = 1.2;
-
-/** Hard cap on the grown turn radius so even the biggest snakes can still
- *  steer. Without this, radius = PER_BODY_RADIUS × bodyRadius grows without
- *  bound (a score-1M snake would need a ~1700px turning circle and be unable
- *  to turn). Applied as min(grown, MAX_TURN_RADIUS). */
-export const MAX_TURN_RADIUS = 60;
-
-// ── SMOOTH-TURN MODEL (friend spec, owner-approved 2026-12-04) ──────────────
-// MUST MATCH venom-arena-server/src/lib/snake/config.ts + the web client
-// config (NMVA/venom-arena-client/src/lib/snake/config.ts) — the online
-// server, the web offline engine and this app offline engine all run the
-// same model so the snake feels identical everywhere.
+// ── SMOOTH-TURN MODEL params (retained for compat) ──────────────────────────
 export const TURN_RAMP_TIME = 0.3;
-export const TURN_RAMP_START = 1.0; // PHASE-1: instant authority (head rotates the instant touch/joystick input changes — no 35% ramp)
+export const TURN_RAMP_START = 0.35;
 export const TURN_RAMP_DROP = 0.12;
-export const COIL_TIGHTEN_TIME = 0.6; // PHASE-1: coil cinches in 0.6s (was 1.2s)
-export const COIL_TIGHTEN_MAX = 0.18; // PHASE-1: 18% radius cinch (was 45%)
+export const COIL_TIGHTEN_TIME = 1.2;
+export const COIL_TIGHTEN_MAX = 0.45;
 export const COIL_RELEASE_TIME = 0.5;
 export const TURN_RAMP_DEADZONE_RAD = 0.05;
 export const COIL_HOLD_DEADZONE_RAD = 0.6;
 
-/** Distance between consecutive segment positions in the path history */
-export const SEGMENT_SPACING = 8;
+/** Nominal distance between rendered segments at start score */
+export const SEGMENT_SPACING = 5;
 
-/** Starting body segment count for new snakes. */
-export const START_LENGTH = 4;
-
-/** Logarithmic body length growth — same pattern as bodyRadius.
- *  Formula: length = START_LENGTH + RATE × ln(1 + score / OFFSET)
- *  No hard cap — naturally flattens but ALWAYS grows (different scores = different lengths).
- *  Fitted to checkpoints: 0→15 | 1K→100 | 10K→288 | 50K→451 | 100K→523 | 1M→764 */
-const LENGTH_GROWTH_RATE = 45;
-const LENGTH_GROWTH_OFFSET = 800;
-
-/** Compute visual body length (segments) from score using logarithmic growth.
- *  Same structure as computeBodyRadius — fast early, flattens at high scores, no cap.
- *  Score 0→4 | 100→20 | 500→60 | 1K→93 | 5K→214 | 10K→276 | 50K→435 | 100K→507 | 1M→748 */
-export function computeBodyLength(score: number): number {
-  return Math.floor(START_LENGTH + LENGTH_GROWTH_RATE * Math.log(1 + score / LENGTH_GROWTH_OFFSET));
+/** Dynamic Neon Serpents segment spacing (`r * 0.55`, floored at 4px) */
+export function computeSegmentSpacing(bodyRadius: number): number {
+  return Math.max(4, bodyRadius * 0.55);
 }
 
-/** FIX H2: Shortest-path angle interpolation ("lerpAngle").
- *  Interpolates from angle `a` to angle `b` by fraction `t` (0–1), always taking
- *  the SHORT way around the circle (handles the ±π wrap correctly).
- *  Used by the renderer to interpolate head rotation between physics ticks
- *  (offline, alpha = accumulator fraction) or snapshots (online, alpha = time
- *  since last snapshot / interval). Without this, the head sprite snaps to the
- *  post-tick angle each tick while its position glides — the "head tilt/snap"
- *  artifact. Snake.prevAngle already stores the pre-tick angle; this pairs
- *  with it. Server-safe (pure function, no DOM). */
+/** Neon Serpents total visual body pixel length (`40 + 12 * m^0.6`) */
+export function computeVisualBodyPx(score: number): number {
+  return 40 + 12 * Math.pow(Math.max(0, score), 0.6);
+}
+
+/** Starting body segment count (`n = clamp(round(40 / (9 * 0.55)), 8, 300) = 8`). */
+export const START_LENGTH = 8;
+
+/** BOT LENGTH CAP (2026-12-13, sim-phase forensics): bot bodies used to grow
+ *  without limit — visual body px = 40 + 12·score^0.6, and with 500 bots
+ *  eating for minutes the offline sim phase grew 10→28ms avg (spikes to
+ *  115ms) until the GPU context died at 432s. Bots' SCORES keep growing
+ *  (leaderboard unaffected) but their BODIES freeze at the 2500-score size
+ *  (~1350px ≈ one screen length). Real players are never capped. */
+export const BOT_LENGTH_SCORE_CAP = 2500;
+
+/** Compute visual body segment count using Neon Serpents formula:
+ *  `L = 40 + 12 * m^0.6`, `n = min(300, max(8, round(L / (r * 0.55))))`. */
+export function computeBodyLength(score: number): number {
+  const s = Math.max(0, score);
+  const r = computeBodyRadius(s);
+  const lenPx = computeVisualBodyPx(s);
+  return Math.min(300, Math.max(START_LENGTH, Math.round(lenPx / (r * 0.55))));
+}
+
+/** FIX H2: Shortest-path angle interpolation ("lerpAngle"). */
 export function lerpAngle(a: number, b: number, t: number): number {
   let d = b - a;
   while (d > Math.PI) d -= 2 * Math.PI;
@@ -108,95 +86,77 @@ export function lerpAngle(a: number, b: number, t: number): number {
   return a + d * t;
 }
 
-/** Dual-logarithmic radius growth — two logarithmic terms for balanced growth.
- *  Primary: fast early growth (RATE_1=2.36 / OFFSET_1=300)
- *  Secondary: slow continuous growth at high scores (RATE_2=0.65 / OFFSET_2=100K)
- *  Score 0→3  |  1K→6.5  |  5K→9.8  |  10K→11.4  |  25K→13.6  |  100K→17.2  |  1M→25.0 */
+/** Neon Serpents radius growth: `r = 9 + sqrt(m) * 0.5` (never stops growing). */
 export function computeBodyRadius(score: number): number {
-  return SNAKE_RADIUS_MIN
-    + SNAKE_RADIUS_GROWTH_RATE_1 * Math.log(1 + score / SNAKE_RADIUS_GROWTH_OFFSET_1)
-    + SNAKE_RADIUS_GROWTH_RATE_2 * Math.log(1 + score / SNAKE_RADIUS_GROWTH_OFFSET_2);
+  return SNAKE_RADIUS_MIN + Math.sqrt(Math.max(0, score)) * 0.5;
 }
-
 
 // ============================================================================
 // 3. FOOD — orbs: weights, values, sizes, colors, spawn/despawn areas
 // ============================================================================
 
-/** Spawn weight probabilities for [small, medium, large] food */
-export const FOOD_SPAWN_WEIGHTS: [number, number, number] = [0.93, 0.04, 0.03];
+/** Spawn weight probabilities for [small, medium, large] food (~10% big orbs like Neon HTML) */
+export const FOOD_SPAWN_WEIGHTS: [number, number, number] = [0.90, 0.05, 0.05];
 
 /** Point values for [small, medium, large] food */
 export const FOOD_VALUES: [number, number, number] = [1, 3, 5];
 
-/** Visual radii for [small, medium, large] food — reduced for cleaner look */
-export const FOOD_RADII: [number, number, number] = [2, 3, 4];
+/** Visual radii for [small, medium, large] food — compact crisp glowing orbs */
+export const FOOD_RADII: [number, number, number] = [2.8, 3.8, 5.0];
 
-// ============================================================================
-// FOOD COLORS — 10-color vibrant palette (slither.io style)
-// ============================================================================
-// MUST mirror the server's FOOD_COLOR_PALETTE in venom-arena-server/src/lib/snake/config.ts.
-// Color is decoupled from size — makeFood() picks a RANDOM palette index.
-// The renderer buckets food by COLOR STRING (up to 10 buckets) and draws
-// fill + stroke(border) for each, giving every orb a visible rim against
-// any background.
-//
-// The legacy 3-element FOOD_COLORS / FOOD_GLOW_COLORS tuples are kept below
-// for backward compat with code that indexes by sizeIndex.
 export const FOOD_COLOR_PALETTE: readonly string[] = [
-  '#ef4444', // red
-  '#f97316', // orange
-  '#eab308', // yellow
-  '#84cc16', // lime
-  '#22c55e', // green
-  '#14b8a6', // teal
-  '#06b6d4', // cyan
-  '#3b82f6', // blue
-  '#8b5cf6', // violet
-  '#ec4899', // pink
+  '#ff4d6d',
+  '#ff9f1c',
+  '#ffe14a',
+  '#7bff4d',
+  '#2affb0',
+  '#2ad4ff',
+  '#4d7cff',
+  '#a05cff',
+  '#ff5cf0',
+  '#ff7b4d',
+  '#c6ff4d',
+  '#ffffff',
 ];
 
-/** Darker border shade for each palette color — used by the renderer to stroke
- *  a rim around every food orb so it stays visible against matching backgrounds. */
+/** Darker border shade for each palette color — used on light backgrounds. */
 export const FOOD_BORDER_PALETTE: readonly string[] = [
-  '#7f1d1d', // red-dark
-  '#7c2d12', // orange-dark
-  '#713f12', // yellow-dark
-  '#365314', // lime-dark
-  '#14532d', // green-dark
-  '#134e4a', // teal-dark
-  '#0e4f5e', // cyan-dark
-  '#1e3a8a', // blue-dark
-  '#4c1d95', // violet-dark
-  '#831843', // pink-dark
+  '#8b1630',
+  '#8a4f06',
+  '#806c08',
+  '#2c7a12',
+  '#0d7d52',
+  '#0b6982',
+  '#1b3b8f',
+  '#4f1d8f',
+  '#8a1b82',
+  '#8b3915',
+  '#5c8012',
+  '#64748b',
 ];
 
-/** Helper: look up the matching border color for a given fill color.
- *  Returns the dark shade for known palette colors; falls back to gray-800. */
 export function borderForFoodColor(fillColor: string): string {
   const idx = FOOD_COLOR_PALETTE.indexOf(fillColor);
   if (idx >= 0) return FOOD_BORDER_PALETTE[idx]!;
-  return '#1f2937'; // gray-800 fallback
+  return '#1f2937';
 }
 
-/** Helper: pick a random color from the palette (used by client-side makeFood
- *  in offline/practice mode). Mirrors the server's randomFoodColor(). */
 export function randomFoodColor(): string {
   return FOOD_COLOR_PALETTE[Math.floor(Math.random() * FOOD_COLOR_PALETTE.length)]!;
 }
 
 /** Fill colors for [small, medium, large] food (dark themes) — legacy 3-tuple */
 export const FOOD_COLORS: [string, string, string] = [
-  FOOD_COLOR_PALETTE[4]!, // green (small)
-  FOOD_COLOR_PALETTE[7]!, // blue (medium)
-  FOOD_COLOR_PALETTE[9]!, // pink (large)
+  FOOD_COLOR_PALETTE[4]!,
+  FOOD_COLOR_PALETTE[7]!,
+  FOOD_COLOR_PALETTE[9]!,
 ];
 
 /** Glow colors for [small, medium, large] food (dark themes) — legacy 3-tuple */
 export const FOOD_GLOW_COLORS: [string, string, string] = [
-  FOOD_BORDER_PALETTE[4]!, // green-dark
-  FOOD_BORDER_PALETTE[7]!, // blue-dark
-  FOOD_BORDER_PALETTE[9]!, // pink-dark
+  FOOD_BORDER_PALETTE[4]!,
+  FOOD_BORDER_PALETTE[7]!,
+  FOOD_BORDER_PALETTE[9]!,
 ];
 
 /** Darker high-contrast fill colors for food on light arena backgrounds */
@@ -209,27 +169,11 @@ export const FOOD_GLOW_COLORS_LIGHT_BG: [string, string, string] = ['#064e3b', '
 // 4. COLLISION — snake radius, protection zones, death rules
 // ============================================================================
 
-/** Collision/food-eat radius — stays constant regardless of score (fair gameplay).
- *  Bigger snakes LOOK fatter (visual radius grows) but hitbox stays the same. */
-export const SNAKE_RADIUS = 3;
+/** Base snake radius (matches Neon Serpents starting radius 9px). */
+export const SNAKE_RADIUS = 9;
 
-/** Minimum visual body radius (at score 0). Thin starting snake. */
-export const SNAKE_RADIUS_MIN = 3;
-
-/** Primary radius growth rate: dominant early-game growth.
- *  Formula term: RATE_1 × ln(1 + score / OFFSET_1)
- *  Reaches ~13.6 radius at score 25K. */
-const SNAKE_RADIUS_GROWTH_RATE_1 = 2.36;
-
-/** Primary radius growth offset. */
-const SNAKE_RADIUS_GROWTH_OFFSET_1 = 300;
-
-/** Secondary radius growth rate: slow continuous growth at high scores.
- *  Prevents radius from completely flattening. */
-const SNAKE_RADIUS_GROWTH_RATE_2 = 0.65;
-
-/** Secondary radius growth offset. */
-const SNAKE_RADIUS_GROWTH_OFFSET_2 = 100000;
+/** Minimum visual body radius (at score 0). */
+export const SNAKE_RADIUS_MIN = 9;
 
 /** Spawn protection duration in milliseconds.
  *  BOT FUN FIX 2 (owner 2026-11-28: "spawning shield is not at all visible —
@@ -258,14 +202,11 @@ export const SPATIAL_CELL_SIZE = 100;
 // 5. BOOST — drop interval, prerequisites, speed multiplier
 // ============================================================================
 
-/** Milliseconds between boost food drops (~6.25 per second).
- *  2026-12-07 owner round 2: "double the interval of food drop while boosting"
- *  — was 80ms (~12.5 food/sec); interval DOUBLED so boosting drops HALF the
- *  food per second (6.25/sec). Score burn unchanged (see BOOST_SCORE_COST). */
-export const BOOST_DROP_INTERVAL = 160;
+/** Milliseconds between boost food drops (~12.5 per second). */
+export const BOOST_DROP_INTERVAL = 80;
 
 /** Number of food orbs to drop per boost interval.
- *  1 drop × 160ms ≈ 6.25 food/sec (owner round 2: was 80ms ≈ 12.5/sec). */
+ *  1 drop × 80ms ≈ 12.5 food/sec. */
 export const BOOST_DROP_COUNT = 1;
 
 /** Minimum score required to boost — must have score to spend.
@@ -278,8 +219,7 @@ export const BOOST_MIN_SCORE = 1;
 export const BOOST_SCORE_COST_AMOUNT = 1;
 
 /** Ticks between each score deduction while boosting.
- *  At 60fps: 1 point every 5 ticks ≈ 12 points/sec (drop interval is now 160ms —
- *  score burn intentionally unchanged by the owner round-2 drop-rate halving).
+ *  At 60fps: 1 point every 5 ticks ≈ 12 points/sec (matches 80ms drop interval).
  *  Replaces old float-based BOOST_SCORE_COST_PER_TICK (0.08) which caused decimal scores. */
 export const BOOST_SCORE_COST_INTERVAL = 5;
 
@@ -320,40 +260,31 @@ export const SERVER_TICK_MS = 1000 / SERVER_TICK_RATE;
 export const SERVER_FIXED_DT = 1 / SERVER_TICK_RATE;
 
 /** Base camera zoom — starts closer for better visibility.
- *  Raised from 1.6 → 2.1 to fit the smaller 8000px-radius map (owner 2026-12-04).
+ *  Raised from 1.6 → 2.1 to fit the smaller 12000px-radius map (was 29000).
  *  At zoom 2.1, the viewport shows ~31% more world area than at zoom 1.6,
  *  so the smaller map fills the view properly without being too zoomed in. */
-export const CAMERA_BASE_ZOOM = 2.1;
+export const CAMERA_BASE_ZOOM = 1.0;
 
-/** Minimum camera zoom level — lowered to support massive snakes (unlimited growth).
- *  At zoom 0.15, the viewport shows ~9× more world area than at zoom 1.35. */
+/** Minimum camera zoom level — lowered to support massive snakes (unlimited growth). */
 const CAMERA_ZOOM_MIN = 0.15;
+const CAMERA_ZOOM_FLOOR = Math.max(CAMERA_ZOOM_MIN, 0.3);
 
-/** Camera zoom lerp factor (0–1, lower = smoother zoom transitions).
- *  0.015 → 90% convergence in ~153 frames (2.5s at 60fps).
- *  Combined with gradual target changes, the player barely notices zoom shifting. */
-export const CAMERA_ZOOM_LERP = 0.015;
+/** Camera zoom lerp factor — Neon Serpents smooth 0.04 transition. */
+export const CAMERA_ZOOM_LERP = 0.04;
 
-/** Score bracket size for camera zoom quantization (camera.ts ZOOM_SCORE_BRACKET).
- *  Defined here so the SERVER can reproduce the client's exact zoom from a
- *  player's score (Task 35 Fix 1: per-player dynamic food visibility). */
-const CAMERA_ZOOM_SCORE_BRACKET = 200;
-
-/** Task 35 Fix 1: compute the camera zoom a client WILL show for a given score.
- *  MUST stay in lockstep with updateCameraInterpolated() in camera.ts — the
- *  online server uses this to size each player's food snapshot radius so food
- *  is delivered across the player's ENTIRE visible screen, not just a fixed
- *  1400px disc around the head (the old behavior that made ~half of every
- *  respawn batch land in space the client never received). Server-safe. */
-export function computeCameraZoomForScore(score: number): number {
-  const quantizedScore = Math.floor(score / CAMERA_ZOOM_SCORE_BRACKET) * CAMERA_ZOOM_SCORE_BRACKET;
-  const targetLength = computeBodyLength(quantizedScore);
-  const lengthFactor = Math.log2(Math.max(targetLength / START_LENGTH, 1));
-  const quantizedBodyRadius = computeBodyRadius(quantizedScore);
-  const bodyRatio = quantizedBodyRadius / SNAKE_RADIUS_MIN;
-  const widthFactor = Math.log2(Math.max(bodyRatio, 1)) * 0.8;
-  const totalGrowth = lengthFactor + widthFactor;
-  return Math.max(CAMERA_ZOOM_MIN, CAMERA_BASE_ZOOM - totalGrowth * 0.12);
+/** Neon Serpents viewport-responsive camera zoom:
+ *  `clamp(min(W, H) / 760, 0.55, 1.25) / (1 + sqrt(m) / 50)`. */
+export function computeCameraZoomForScore(score: number, canvasW?: number, canvasH?: number): number {
+  const base =
+    canvasW && canvasH
+      ? Math.min(1.25, Math.max(0.55, Math.min(canvasW, canvasH) / 760))
+      : CAMERA_BASE_ZOOM;
+  // ZOOM FIX (2026-12-14, owner: "when the snake grows bigger, small snakes
+  // look like dots"): the camera zoomed out with sqrt(score)/50 down to 0.15,
+  // so at 40k score a small snake was ~3 px wide. Gentler curve (/70) and a
+  // 0.3 floor keep other snakes readable; the renderer also enforces a
+  // minimum on-screen thickness (MIN_SNAKE_SCREEN_R).
+  return Math.max(CAMERA_ZOOM_FLOOR, base / (1 + Math.sqrt(Math.max(0, score)) / 70));
 }
 
 /** Assumed client screen diagonal (px) — covers 1920×1080 with margin; 4K
@@ -385,8 +316,8 @@ export const FOOD_PUMP_CLOSE_MAX = 400;
 /** If fewer than this many orbs sit within FOOD_PUMP_CLOSE_MAX of the player,
  *  the pump spawns an extra close batch regardless of the big-disc deficit
  *  (defends the visible screen against bot grazing between pump cycles). */
-export const FOOD_PUMP_CLOSE_TARGET = 360; // 2026-12-07 owner round 2: triple the food — every food-density knob ×3 (was 120)
-export const FOOD_PUMP_CLOSE_BATCH = 240; // ×3 with the target (was 80) — refill speed scales with 3× density
+export const FOOD_PUMP_CLOSE_TARGET = 120;
+export const FOOD_PUMP_CLOSE_BATCH = 80;
 
 // ============================================================================
 // 11. TEXTURE_ATLAS — sprite sizes, segment counts, UV mapping
@@ -418,33 +349,20 @@ export const LEGENDARY_GLOW_SIZE = 16;
 // ============================================================================
 
 /** Pull zone: food within (snake head radius + this) pixels of head center gets
- *  attracted. NEON SERPENTS FEEL (owner 2026-12-10): re-enabled at 70 — the
- *  reference build eats with reach = snakeRadius + 70, so orbs visibly FLY
- *  into your head. Set to 0 to disable magnetic pull physics (static food). */
-export const FOOD_MAGNET_PULL_RADIUS = 70;
+ *  attracted. Set to 0 to disable magnetic pull physics (static food). */
+export const FOOD_MAGNET_PULL_RADIUS = 42;
 
-/** Death zone: food within (snake head radius + this) pixels is eaten instantly.
- *  12px = generous contact eating boundary matching Slither.io mechanics:
- *  food is consumed as soon as the head circle touches or sweeps over it,
- *  without requiring microscopic pixel precision. */
+/** Death zone: food within (snake head radius + this) pixels is eaten instantly. */
 export const FOOD_MAGNET_DEATH_RADIUS = 12;
 
-/** Pull cone half-angle in degrees: food is attracted only within ±150° of the
- *  head's facing direction (only the narrow rear wedge is excluded).
- *  FIX MAGNET-2: widened from ±90° — the narrow cone released orbs mid-pull
- *  the instant they drifted behind the head, stranding them beside the trail
- *  on every grazing pass ("food moves but doesn't get collected"). */
-export const FOOD_MAGNET_CONE_DEG = 150;
+/** Pull cone half-angle in degrees: 180° = full 360° radial attraction around head. */
+export const FOOD_MAGNET_CONE_DEG = 180;
 
-/** Minimum pull speed at the edge of the pull zone (pixels per tick).
- *  FIX MAGNET-2: raised 1.0 → 2.5 so edge-zone orbs keep pace with BASE_SPEED
- *  (2.0) and converge into the mouth instead of trailing behind a moving head
- *  until the cone cut them loose. */
-export const FOOD_MAGNET_MIN_SPEED = 2.5;
+/** Minimum pull speed at the edge of the pull zone (pixels per tick). */
+export const FOOD_MAGNET_MIN_SPEED = 4.0;
 
-/** Maximum pull speed at the death zone boundary (pixels per tick).
- *  Quadratic ramp from MIN to MAX creates the snappy vacuum snap. */
-export const FOOD_MAGNET_MAX_SPEED = 10.0;
+/** Maximum pull speed at the death zone boundary (pixels per tick). */
+export const FOOD_MAGNET_MAX_SPEED = 14.0;
 
 // ============================================================================
 // 13. ARENA CONFIG — per-arena presets for easy/medium/hard practice arenas
@@ -487,54 +405,57 @@ const ARENA_EASY = buildArenaConfig({
   safeSpawnAttempts: 100,
 
   // Food: abundant (Fix A supply rebalance — refill must outrun bot demand)
-  // NO FOOD CAP (owner directive): 1,000,000 is a memory safety net that never
-  // binds in practice (real equilibrium 30-65K) — spawns are deficit-driven.
+  // FOOD CAP (2026-12-13 memory fix): a REAL 100K cap (~1.5-3× the observed
+  // 30-65K equilibrium) — spawns are still deficit-driven and the cap never
+  // binds in normal play, but the old `Number.MAX_SAFE_INTEGER` meant bot
+  // corpse orbs were never recycled (maintainMapFood's RESPAWN-3 eviction
+  // only runs when the cap leaves insufficient room) and `state.foods` grew
+  // without bound over a session → GC pauses → the few-minute crash.
+  // At the cap, surplus ambient orbs in unvisited cells recycle (food stays
+  // abundant everywhere players go) and corpse drops shrink slightly — food
+  // is still never a difficulty lever.
   // Task 35 Fix 4: refill rates raised again (batch 250→450, sweep every 4
   // ticks, per-cell 150→300) so collected areas refill FASTER than bots can
   // graze them. Identical across ALL tiers (owner: food is never a difficulty
   // lever — only bots/map/AI are).
-  foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 2400,
-  foodVisibleRadius: 4000,
-  foodRespawnBatch: 450,
+  foodMaxCount: 100_000,
+  foodDensityTarget: 420,
+  foodVisibleRadius: 2400,
+  foodRespawnBatch: 80,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 48000,
-  mapFoodGridSize: 4000,
-  mapFoodTargetPerCell: 1500,
-  mapFoodSpawnPerCell: 1500,
-  mapFoodSpawnBatch: 1200,
+  initialFoodTarget: 9000,
+  mapFoodGridSize: 250,
+  mapFoodTargetPerCell: 5,
+  mapFoodSpawnPerCell: 5,
+  mapFoodSpawnBatch: 400,
 
-  // Bots: 490 normal + 10 ranked = 500 (owner directive: 500, not 999)
-  // BOT FUN FIX (owner 2026-11-28: "bots run away, player hardly sees bots"):
-  // old mix was 64% flee-types (grazer/trapper/baiter) — bots ran from the
-  // player instead of fighting. Rebalanced to 54% aggressive so the player
-  // sees action immediately; total stays 490 normal + 10 ranked.
-  botMix: { predator: 120, coiler: 60, baiter: 45, interceptor: 85, grazer: 90, trapper: 90, ranked: 10 },
-  normalBotScoreMin: 50,
-  normalBotScoreMax: 450,
-  normalBotScoreExp: 1.2,
-  rankedScores: [50000, 42000, 35000, 28000, 22000, 17000, 13000, 10000, 8500, 8000],
+  // Bots: 100% Neon Serpents (490 regular + 10 leaderboard giants = 500 total)
+  botMix: { neon: 490, predator: 0, coiler: 0, baiter: 0, interceptor: 0, grazer: 0, trapper: 0, ranked: 10 },
+  normalBotScoreMin: 25,
+  normalBotScoreMax: 35,
+  normalBotScoreExp: 1.5,
+  rankedScores: [35, 34, 33, 32, 31, 30, 29, 28, 27, 25],
 
-  // Spawn: spread across full map 200-27840px
+  // Spawn: spread across full map 200-4800px (safely inside pulsing wall)
   botSpawnInner: 200,
-  botSpawnOuterFactor: 0.96,
-  rankedHomeMin: 6000,
-  rankedHomeMax: 10000,
-  rankedHomeJitter: 3000,
+  botSpawnOuterFactor: 0.80,
+  rankedHomeMin: 3000,
+  rankedHomeMax: 4600,
+  rankedHomeJitter: 1200,
 
   // AI: slow reactions, narrow full-AI tier (only nearby bots run personality)
-  aiTickThrottle: 6,
+  aiTickThrottle: 3,
   aiDistanceTier: 2000,
   rankedAiDistanceTier: 4000,
   respawnPerTick: 8,
   foodHashRebuildInterval: 6,
-  mapFoodInterval: 20,
-  playerFoodInterval: 6,
+  mapFoodInterval: 15,
+  playerFoodInterval: 10,
   retargetInterval: 60,
 
   // Behavior (BOT FUN FIX): hunters actively come to the player from anywhere
-  // (was 0 = nobody hunted on easy/offline), flee range cut 350→90 so passive
-  // bots only sidestep at point-blank instead of clearing the screen.
+  // (was 0 = nobody hunted on easy), flee range cut 350→90 so passive bots
+  // only sidestep at point-blank instead of clearing the screen.
   sightRange: 900,
   foodSeekRange: 1200,
   bodyScanDist: 180,
@@ -554,41 +475,40 @@ const ARENA_MEDIUM = buildArenaConfig({
   safeSpawnDist: 400,
   safeSpawnAttempts: 100,
 
-  // Food: Task 35 Fix 5 — FULL parity with easy (owner directive: food count
-  // and refill speed are the same in every mode; only map size differs).
-  foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 2400,
-  foodVisibleRadius: 4000,
-  foodRespawnBatch: 450,
+  // Food: parity with easy
+  foodMaxCount: 100_000,
+  foodDensityTarget: 420,
+  foodVisibleRadius: 2400,
+  foodRespawnBatch: 80,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 48000,
-  mapFoodGridSize: 4000,
-  mapFoodTargetPerCell: 1500,
-  mapFoodSpawnPerCell: 1500,
-  mapFoodSpawnBatch: 1200,
+  initialFoodTarget: 9000,
+  mapFoodGridSize: 250,
+  mapFoodTargetPerCell: 5,
+  mapFoodSpawnPerCell: 5,
+  mapFoodSpawnBatch: 400,
 
-  // Bots: 490 normal + 10 ranked = 500 (owner directive: 500, not 999)
-  botMix: { predator: 108, coiler: 59, baiter: 44, interceptor: 88, grazer: 78, trapper: 113, ranked: 10 },
-  normalBotScoreMin: 50,
-  normalBotScoreMax: 450,
-  normalBotScoreExp: 1.2,
-  rankedScores: [70000, 60000, 50000, 42000, 35000, 28000, 22000, 17000, 12000, 10000],
+  // Bots: 100% Neon Serpents (490 regular + 10 leaderboard giants = 500 total)
+  botMix: { neon: 490, predator: 0, coiler: 0, baiter: 0, interceptor: 0, grazer: 0, trapper: 0, ranked: 10 },
+  normalBotScoreMin: 25,
+  normalBotScoreMax: 35,
+  normalBotScoreExp: 1.4,
+  rankedScores: [35, 34, 33, 32, 31, 30, 29, 28, 27, 25],
 
-  // Spawn: full map coverage 200-19200px
+  // Spawn: full map coverage safely inside pulsing wall
   botSpawnInner: 200,
-  botSpawnOuterFactor: 0.96,
-  rankedHomeMin: 6000,
-  rankedHomeMax: 10000,
-  rankedHomeJitter: 2000,
+  botSpawnOuterFactor: 0.80,
+  rankedHomeMin: 3000,
+  rankedHomeMax: 4600,
+  rankedHomeJitter: 1200,
 
-  // AI: faster reactions (every 4 ticks), wider full-AI tier
-  aiTickThrottle: 4,
+  // AI: faster reactions (every 3 ticks), wider full-AI tier
+  aiTickThrottle: 3,
   aiDistanceTier: 1500,
   rankedAiDistanceTier: 3500,
   respawnPerTick: 8,
   foodHashRebuildInterval: 4,
-  mapFoodInterval: 20,
-  playerFoodInterval: 6,
+  mapFoodInterval: 15,
+  playerFoodInterval: 10,
   retargetInterval: 45,
 
   // Behavior (BOT FUN FIX): more hunters (0.15→0.25), shorter flee range
@@ -614,32 +534,31 @@ const ARENA_HARD = buildArenaConfig({
   safeSpawnDist: 400,
   safeSpawnAttempts: 100,
 
-  // Food: IDENTICAL to easy (seed 60K, 300/cell, density 3000 @ 4000px) + NO CAP
-  // Task 35 Fix 4: same raised refill rates as every other tier.
-  foodMaxCount: Number.MAX_SAFE_INTEGER,
-  foodDensityTarget: 2400,
-  foodVisibleRadius: 4000,
-  foodRespawnBatch: 450,
+  // Food: IDENTICAL to easy
+  foodMaxCount: 100_000,
+  foodDensityTarget: 420,
+  foodVisibleRadius: 2400,
+  foodRespawnBatch: 80,
   initialSpawnRadius: 6000,
-  initialFoodTarget: 48000,
-  mapFoodGridSize: 3500,
-  mapFoodTargetPerCell: 1500,
-  mapFoodSpawnPerCell: 1500,
-  mapFoodSpawnBatch: 1200,
+  initialFoodTarget: 9000,
+  mapFoodGridSize: 250,
+  mapFoodTargetPerCell: 5,
+  mapFoodSpawnPerCell: 5,
+  mapFoodSpawnBatch: 400,
 
-  // Bots: 490 normal + 10 ranked = 500 (owner directive: 500, not 999)
-  botMix: { predator: 137, coiler: 88, baiter: 29, interceptor: 108, grazer: 24, trapper: 104, ranked: 10 },
-  normalBotScoreMin: 50,
-  normalBotScoreMax: 450,
+  // Bots: 100% Neon Serpents (490 regular + 10 leaderboard giants = 500 total)
+  botMix: { neon: 490, predator: 0, coiler: 0, baiter: 0, interceptor: 0, grazer: 0, trapper: 0, ranked: 10 },
+  normalBotScoreMin: 25,
+  normalBotScoreMax: 35,
   normalBotScoreExp: 1.2,
-  rankedScores: [100000, 85000, 70000, 58000, 48000, 38000, 30000, 23000, 18000, 12000],
+  rankedScores: [35, 34, 33, 32, 31, 30, 29, 28, 27, 25],
 
-  // Spawn: full map coverage 200-13440px
+  // Spawn: full map coverage safely inside pulsing wall
   botSpawnInner: 200,
-  botSpawnOuterFactor: 0.96,
-  rankedHomeMin: 6000,
-  rankedHomeMax: 10000,
-  rankedHomeJitter: 1500,
+  botSpawnOuterFactor: 0.80,
+  rankedHomeMin: 3000,
+  rankedHomeMax: 4600,
+  rankedHomeJitter: 1200,
 
   // AI: very fast reactions (every 2 ticks), widest full-AI tier
   aiTickThrottle: 2,
@@ -647,8 +566,8 @@ const ARENA_HARD = buildArenaConfig({
   rankedAiDistanceTier: 3000,
   respawnPerTick: 10,
   foodHashRebuildInterval: 2,
-  mapFoodInterval: 20,
-  playerFoodInterval: 6,
+  mapFoodInterval: 15,
+  playerFoodInterval: 10,
   retargetInterval: 30,
 
   // Behavior: very aggressive, bots DON'T flee player — they're the predators
@@ -690,27 +609,7 @@ export function getArenaConfig(arenaId?: string): ArenaConfig {
 // so scaling the mix is the single lever for the whole simulation.
 // ============================================================================
 
-/** PHASE-4: exported for scripts/phase4-app-bots-verify.ts (parity test). */
-export const OFFLINE_BOT_TARGETS = { high: 500, medium: 450, low: 350 } as const;
-
-/** PHASE-4 (owner 2026-12-06): SESSION-ONLY auto tier. The in-match perf
- *  watchdog may lower the bot population for THIS SESSION when the device
- *  provably cannot hold ~50Hz — but it is NEVER persisted (the old
- *  'venom:bot-count:auto' storage tier made a single laggy match downgrade
- *  the arena to 200 bots FOREVER — the "app spawns 200 bots vs website 500"
- *  report). The session tier lives in module memory only: it resets on every
- *  app start and auto-recovers back to 500 when frame times stabilize. */
-let _sessionAutoBotCount: number | null = null;
-
-/** Set/clear the session-only watchdog tier (null = cleared → full 500). */
-export function setSessionAutoBotCount(count: number | null): void {
-  _sessionAutoBotCount = count === null ? null : Math.max(50, Math.min(500, Math.round(count)));
-}
-
-/** Current session tier (test/diagnostic hook). */
-export function getSessionAutoBotCount(): number | null {
-  return _sessionAutoBotCount;
-}
+const OFFLINE_BOT_TARGETS = { high: 500, medium: 450, low: 350 } as const;
 
 /** Resolve the offline bot population for THIS device.
  *  Mobile & desktop all target the full 500 bots (+ 1 player = 501 snakes)
@@ -719,9 +618,8 @@ export function getSessionAutoBotCount(): number | null {
  *  'venom:bot-count' override is read through a global bridge that App.tsx
  *  binds to AsyncStorage-backed storage (globalThis.__NM_LS__). Behavior is
  *  identical to the web (override wins, otherwise full 500 on every device).
- *  Priority: user override > session watchdog tier > 500.
  */
-export function resolveOfflineBotTarget(): { count: number; source: 'override' | 'device' | 'device-auto' } {
+export function resolveOfflineBotTarget(): { count: number; source: 'override' | 'device' } {
   try {
     const ls = (globalThis as any).__NM_LS__;
     const raw = ls && typeof ls.getItem === 'function' ? ls.getItem('venom:bot-count') : null;
@@ -730,9 +628,6 @@ export function resolveOfflineBotTarget(): { count: number; source: 'override' |
       if (Number.isFinite(n) && n >= 50 && n <= 500) return { count: n, source: 'override' };
     }
   } catch { /* private mode */ }
-  if (_sessionAutoBotCount !== null) {
-    return { count: _sessionAutoBotCount, source: 'device-auto' };
-  }
   // Mobile and PC all get full 500 bots (501 total snakes) — owner directive
   return { count: OFFLINE_BOT_TARGETS.high, source: 'device' };
 }
@@ -741,22 +636,23 @@ export function resolveOfflineBotTarget(): { count: number; source: 'override' |
  *  mixes are already at most 500). Keeps at least 1 ranked bot so the
  *  leaderboard giants still exist on low-end devices. */
 export function scaleBotMix(
-  mix: { predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number },
+  mix: { neon?: number; predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number },
   targetTotal: number,
-): { predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number } {
-  const total = mix.predator + mix.coiler + mix.baiter + mix.interceptor + mix.grazer + mix.trapper + mix.ranked;
+): { neon?: number; predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number } {
+  const neonVal = mix.neon ?? 0;
+  const total = neonVal + mix.predator + mix.coiler + mix.baiter + mix.interceptor + mix.grazer + mix.trapper + mix.ranked;
   if (targetTotal >= total || total <= 0) return mix;
   const ratio = targetTotal / total;
   const out = {
     ranked: Math.max(1, Math.round(mix.ranked * ratio)),
+    neon: neonVal > 0 ? Math.max(1, Math.floor(neonVal * ratio)) : 0,
     predator: 0, coiler: 0, baiter: 0, interceptor: 0, grazer: 0, trapper: 0,
   };
-  const rest: Array<keyof typeof out> = ['predator', 'coiler', 'baiter', 'interceptor', 'grazer', 'trapper'];
-  let used = out.ranked;
+  const rest: Array<'predator' | 'coiler' | 'baiter' | 'interceptor' | 'grazer' | 'trapper'> = ['predator', 'coiler', 'baiter', 'interceptor', 'grazer', 'trapper'];
+  let used = out.ranked + out.neon;
   for (let i = 0; i < rest.length; i++) {
     const k = rest[i];
     if (i === rest.length - 1) {
-      // Last key absorbs the rounding remainder so the sum EXACTLY equals target
       out[k] = Math.max(0, targetTotal - used);
       break;
     }
@@ -782,7 +678,7 @@ interface BotSkinOverride {
   headColor: string;
 }
 
-export const BOT_SKIN_OVERRIDES: BotSkinOverride[] = [
+const BOT_SKIN_OVERRIDES: BotSkinOverride[] = [
   { skinId: 'preset-fish',          bodyColor: '#06b6d4', headColor: '#06b6d4' },
   { skinId: 'preset-lion',          bodyColor: '#f59e0b', headColor: '#f59e0b' },
   { skinId: 'preset-motorbike',     bodyColor: '#3b82f6', headColor: '#3b82f6' },

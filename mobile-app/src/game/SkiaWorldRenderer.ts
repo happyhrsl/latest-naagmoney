@@ -12,7 +12,7 @@
 //
 // Cross-agent contract (sibling engineer owns GameScreen.tsx/useGameLoop.ts):
 //   setKillerHint(killerId, killerTag, killerName) — 5s red killer highlight
-//   setSelfInputAngle(angle | null)       — heading echo (0.5 blend)
+//   setSelfInputAngle(angle | null)       — raw steering for eyes/pointer/arrow
 // Both are no-op-safe before wiring.
 
 import { Skia, FontStyle, ClipOp, StrokeCap } from '@shopify/react-native-skia';
@@ -27,16 +27,20 @@ import type {
   SkPath,
 } from '@shopify/react-native-skia';
 import { PixelRatio } from 'react-native';
-import type { GameState, Camera } from '@/lib/game/types';
+import type { GameState, Camera, Snake } from '@/lib/game/types';
 import { computeCamTransform, w2sX, w2sY, type CamTransform } from '@/lib/game/camera';
 import { borderForFoodColor } from '@/lib/game/config';
 import { getPlayerSkinAsset } from '@/lib/game/skins';
 import { getDemoSkin } from '@/lib/game/demo-skin-data';
+// S2 NEON SERPENTS: the self-skin clobber below skips neon ids; every snake's
+// body/head dispatch (neon vs demo vs preset vs fallback) lives in
+// snake-render-core.drawSnakeSkia. Importing neon-runtime is NOT needed here —
+// snake-render-core already auto-installs the platform sprite factory.
+import { getNeonSkin } from '@/lib/game/neon-serpents';
 import type { MinimapDot } from '@/lib/game/protocol';
 import {
   fillPaint,
   strokePaint,
-  additiveFillPaint,
   labelFont,
   measureTextCached,
 } from '@/lib/game/snake-paints';
@@ -86,7 +90,7 @@ export interface RenderExtras {
   minimapDots?: MinimapDot[];
   /** D6: snapshot carried chips (minimap CARRIED CHIPS box). */
   playerCarriedChips?: number;
-  /** D6: arena buy-in — gates the chips box exactly like web renderHUD. */
+  /** D6: Arena Entry — gates the chips box exactly like web renderHUD. */
   buyIn?: number;
   // ── OPTIONAL cross-agent inputs (safe defaults — sibling may wire later) ──
   /** equipped background theme id (falls back to the persisted player profile
@@ -128,6 +132,20 @@ export interface RenderFonts {
 
 const MONO_FAMILY = 'monospace';
 const SANS_FAMILY = 'sans-serif';
+
+// ─── Snake draw-order scratch (web OnlineSnakeGame.tsx:48-57 1:1) ───────────
+// B4: module-level scratch array + hoisted comparator — no per-frame closure
+// or array allocation (~60/sec of garbage otherwise → GC stutter). Cleared by
+// length, never reallocated (single online game per screen at a time).
+// Sort: biggest drawn FIRST (bottom), smaller snakes on top, SELF ALWAYS
+// LAST (za = isSelf ? 1e12 : -score) — web commit 5a1524c.
+const _snakeOrderScratch: Snake[] = [];
+let _snakeOrderSelfId: string | null = null;
+const _snakeOrderCmp = (a: Snake, b: Snake): number => {
+  const za = a.id === _snakeOrderSelfId ? 1e12 : -a.score;
+  const zb = b.id === _snakeOrderSelfId ? 1e12 : -b.score;
+  return za - zb;
+};
 
 export function loadRendererFonts(scale = 1): RenderFonts {
   initWorldRendererSubFonts();
@@ -202,9 +220,10 @@ export class SkiaWorldRenderer {
   }
 
   /**
-   * Raw client steering angle — blended into the SELF snake's rendered head
-   * angle each frame with factor 0.5 (web OnlineSnakeGame.tsx:1237-1241
-   * heading echo). Null clears it.
+   * Raw client steering angle — drives the SELF snake's eyes/steering
+   * pointer/direction arrow each frame (web OnlineSnakeGame.tsx inputState
+   * parity; the old 0.5-blend head echo was reverted with the
+   * self-predictor). Null clears it.
    */
   setSelfInputAngle(angle: number | null): void {
     this.selfInputAngle = angle !== null && Number.isFinite(angle) ? angle : null;
@@ -246,10 +265,6 @@ export class SkiaWorldRenderer {
 
     // ── Food (color-bucketed batch + border stroke on EVERY orb — web
     //    renderer.ts drawFood :118-176, borderWidth max(0.5, 0.6*zoom/dpr)) ──
-    //    NEON SERPENTS (owner 2026-12-10): every orb also gets the additive
-    //    3-layer glow sprite (halo 2.8r α.16 + mid glow 1.9r α.34 + white
-    //    specular dot) with the reference build's breathing pulse — web parity
-    //    of the orbSprite pass in venom-arena-client renderer.ts drawFood.
     // B9: web radius math — r = radius*zoom, CULL r<0.5, snap r<4 →
     // round(r*2)/2. No 1.5px floor.
     const foods = state.foods;
@@ -262,7 +277,7 @@ export class SkiaWorldRenderer {
       let r = f.radius * ct.zoom;
       if (r < 0.5) continue; // web cull (renderer.ts:68)
       if (r < 4) r = Math.round(r * 2) / 2; // web blur fix snap (renderer.ts:71-73)
-      if (sx < -30 || sy < -30 || sx > width + 30 || sy > height + 30) continue; // margin covers the 2.8r halo
+      if (sx < -8 || sy < -8 || sx > width + 8 || sy > height + 8) continue;
       let arr = buckets.get(f.color);
       if (!arr) {
         arr = [];
@@ -273,26 +288,9 @@ export class SkiaWorldRenderer {
     for (const [color, arr] of buckets) {
       const paint = fillPaint(color);
       const border = strokePaint(borderForFoodColor(color), borderWidth);
-      const halo = additiveFillPaint(color, 0.16);
-      const mid = additiveFillPaint(color, 0.34);
       for (const [sx, sy, r] of arr) {
-        if (r >= 2) {
-          const pulse = 1 + 0.07 * Math.sin(timeMs * 0.004 + sx * 0.05 + sy * 0.03);
-          canvas.drawCircle(sx, sy, r * 2.8 * pulse, halo);
-          canvas.drawCircle(sx, sy, r * 1.9 * pulse, mid);
-        }
-        canvas.drawCircle(sx, sy, r * 1.1, paint);
-        canvas.drawCircle(sx, sy, r * 1.1, border);
-      }
-    }
-    // White specular dots (one cached paint, batched after all cores).
-    {
-      const spec = fillPaint('#ffffff', 0.85);
-      for (const [, arr] of buckets) {
-        for (const [sx, sy, r] of arr) {
-          if (r < 2) continue;
-          canvas.drawCircle(sx - r * 0.18, sy - r * 0.18, r * 0.5, spec);
-        }
+        canvas.drawCircle(sx, sy, r, paint);
+        canvas.drawCircle(sx, sy, r, border);
       }
     }
 
@@ -312,7 +310,12 @@ export class SkiaWorldRenderer {
       drawStarChip(canvas, sx, sy, ct.zoom, timeMs, star.value, star.radius || 6, fonts);
     }
 
-    // ── Snakes (bots/remote players first, player last — web draw order) ──
+    // ── Snakes — DRAW ORDER (web 5a1524c, OnlineSnakeGame.tsx:48-57 +
+    //    :1458-1478): visible snakes are collected into a reusable scratch
+    //    array and sorted ASCENDING by `za = isSelf ? 1e12 : -score` —
+    //    biggest drawn first (bottom), smaller snakes on top, SELF ALWAYS
+    //    LAST. The old "one loop in Map insertion order" (and its stale
+    //    comment) predates the web's overlap-fade sort.
     const player = state.player;
     const env: SnakeRenderEnv = {
       canvas,
@@ -329,29 +332,47 @@ export class SkiaWorldRenderer {
       selfInputAngle: this.selfInputAngle,
       frameDtSec: extras.frameDtSec,
     };
-    // A5-2: the web draws ALL snakes in ONE loop in map order
-    // (OnlineSnakeGame.tsx:1299-1338) — self is NOT lifted to the top of the
-    // z-order. The old "non-player first, player last" made self always
-    // render above every other snake.
+    // B4 parity: module-level scratch array, cleared by length — no per-frame
+    // allocation (web _onlineOrderScratch).
+    const ordered = _snakeOrderScratch;
+    ordered.length = 0;
     for (const s of state.snakes.values()) {
-      const isSelf = s === player;
-      if (isSelf && player) {
-        // Web OnlineSnakeGame.tsx:1312-1317 — the self snake renders with the
-        // LOCAL skin registry asset (server never echoes own skin back).
-        // B3(b): when the worn skin resolves to a demo-skin asset (103-skin
-        // demo catalog: premium + pass skins), the demo pipeline owns the look
-        // (palette/pattern/head) — do NOT clobber skinId/color/headColor/rarity
-        // with registry fallback colors, or a pass skin would render as the
-        // registry's flat colors online.
-        const skin = getPlayerSkinAsset(player.id, player.skinId);
-        if (!getDemoSkin(skin.id)) {
-          (player as unknown as Record<string, unknown>).skinId = skin.id;
-          (player as unknown as Record<string, unknown>).color = skin.bodyColor;
-          (player as unknown as Record<string, unknown>).headColor = skin.headColor;
-          (player as unknown as Record<string, unknown>).rarity = skin.rarity;
-        }
+      // Web collection filter (OnlineSnakeGame.tsx:1468-1474): skip dead /
+      // too-short snakes; non-finite heads are re-guarded inside the renderer.
+      if (!s.alive || s.path.length < 2) continue;
+      const headWx = s.path.headX;
+      const headWy = s.path.headY;
+      if (!Number.isFinite(headWx) || !Number.isFinite(headWy)) continue;
+      ordered.push(s);
+    }
+    // Self-skin resolution BEFORE sorting (web :1486-1491 mutates per entry
+    // during draw; hoisted here so the sort order is fully independent of
+    // draw-time mutation). Web OnlineSnakeGame.tsx:1312-1317 — the self snake
+    // renders with the LOCAL skin registry asset (server never echoes own
+    // skin back). B3(b): when the worn skin resolves to a demo-skin asset
+    // (103-skin demo catalog: premium + pass skins), the demo pipeline owns
+    // the look (palette/pattern/head) — do NOT clobber skinId/color/headColor/
+    // rarity with registry fallback colors, or a pass skin would render as
+    // the registry's flat colors online.
+    if (player) {
+      const skin = getPlayerSkinAsset(player.id, player.skinId);
+      // S2 NEON SERPENTS: ns-*/nsx-* ids render through drawSnakeSkia's neon
+      // branch (drawNeonSnake over the Skia NMGfxCtx) — the neon def IS the
+      // render source of truth, so keep the server skinId/color untouched
+      // (the registry bodyColor clobber below would be inert anyway, but the
+      // early-out documents the dispatch and mirrors the web, where the neon
+      // check runs before any asset resolution).
+      if (!getNeonSkin(player.skinId) && !getDemoSkin(skin.id)) {
+        (player as unknown as Record<string, unknown>).skinId = skin.id;
+        (player as unknown as Record<string, unknown>).color = skin.bodyColor;
+        (player as unknown as Record<string, unknown>).headColor = skin.headColor;
+        (player as unknown as Record<string, unknown>).rarity = skin.rarity;
       }
-      this.drawSnake(env, s as unknown as RenderSnakeLike, isSelf);
+    }
+    _snakeOrderSelfId = extras.selfSnakeId ?? null;
+    ordered.sort(_snakeOrderCmp);
+    for (const s of ordered) {
+      this.drawSnake(env, s as unknown as RenderSnakeLike, s === player);
     }
 
     // ── Other players' extraction rings (web :1340-1385 — green ring +
@@ -803,31 +824,43 @@ function drawMinimap(
   }
 
   // ── Snake dots: prefer the server's whole-arena minimapDots for online
-  //    play, fall back to visible snakes (web hud.ts:354-405) ──
+  //    play, fall back to visible snakes (web hud.ts:354-420) ──
+  const playerX = player.path.headX;
+  const playerY = player.path.headY;
   const dots = extras.minimapDots;
   if (dots && dots.length > 0) {
-    // Non-bots: rich amber gold 3×3 squares
-    const goldPaint = fillPaint('#d97706');
-    for (let i = 0; i < dots.length; i++) {
-      const dot = dots[i];
-      if (dot.isBot) continue;
-      const p = { x: toMiniX(dot.x), y: toMiniY(dot.y) };
-      if (!inPanel(p)) continue;
-      canvas.drawRect(Skia.XYWHRect(p.x - 1.5, p.y - 1.5, 3, 3), goldPaint);
-    }
-    // Bots: high-contrast slate 2×2 squares
-    const botPaint = fillPaint('#0f172a', 0.85);
+    // Online mode: other real players are gold; bots are plain black dots
+    // (never red danger dots online — that is an offline-practice feature).
+    // The server's minimap list also contains *your own* snake (isBot=0),
+    // which used to show up as a false gold "real player" dot right under
+    // your own marker. Skip any non-bot dot sitting on top of you; the list
+    // is quantised and can be a few ticks old, hence the 700 px tolerance.
+    // (web hud.ts:390-420 EXACT port — owner update 2026-12-14: bots ARE
+    // shown online, drawn FIRST so player dots sit on top.)
+    const SELF_SKIP_SQ = 700 * 700;
+    // Bots: plain black dots 2.5×2.5 (web rgba(2, 6, 23, 0.95))
+    const botPaint = fillPaint('rgba(2, 6, 23, 0.95)');
     for (let i = 0; i < dots.length; i++) {
       const dot = dots[i];
       if (!dot.isBot) continue;
       const p = { x: toMiniX(dot.x), y: toMiniY(dot.y) };
       if (!inPanel(p)) continue;
-      canvas.drawRect(Skia.XYWHRect(p.x - 1, p.y - 1, 2, 2), botPaint);
+      canvas.drawRect(Skia.XYWHRect(p.x - 1.25, p.y - 1.25, 2.5, 2.5), botPaint);
+    }
+    // Non-bots: rich amber gold 3×3 squares, self-skipped
+    const goldPaint = fillPaint('#d97706');
+    for (let i = 0; i < dots.length; i++) {
+      const dot = dots[i];
+      if (dot.isBot) continue;
+      const sdx = dot.x - playerX;
+      const sdy = dot.y - playerY;
+      if (sdx * sdx + sdy * sdy < SELF_SKIP_SQ) continue;
+      const p = { x: toMiniX(dot.x), y: toMiniY(dot.y) };
+      if (!inPanel(p)) continue;
+      canvas.drawRect(Skia.XYWHRect(p.x - 1.5, p.y - 1.5, 3, 3), goldPaint);
     }
   } else if (player && player.alive && player.path.length > 0) {
     // Offline fallback: visible snakes only (web hud.ts:377-405)
-    const playerX = player.path.headX;
-    const playerY = player.path.headY;
     const playerScore = player.score;
     const dangerHalo = fillPaint('#ef4444', 0.35);
     const dangerPaint = fillPaint('#dc2626');
@@ -910,6 +943,13 @@ function drawMinimap(
       if (s.alive && s.score > myScore) rank++;
     }
   }
+  // FIX RANK-DEAD (web hud.ts:182-187): while DEAD the denominator counts
+  // alive snakes only, but the dead player's score was still ranked against
+  // them → "Rank 501 / 500". Clamp the rank to the denominator (floor 1) so
+  // the pill stays coherent; when alive, max is "501 / 501" — already
+  // correct. (Native also early-returns the minimap while dead, so this
+  // guards stale-dot edge cases + matches the web clamp verbatim.)
+  if (rank > aliveSnakes) rank = Math.max(1, aliveSnakes);
   const rankY = my + size + 6;
   canvas.drawRRect(Skia.RRectXY(Skia.XYWHRect(mx, rankY, size, 24), 6, 6), fillPaint('#000000', 0.4));
   drawCenteredTextMiddle(canvas, fonts.rank, `Rank ${rank} / ${aliveSnakes}`, mx + size / 2, rankY + 12, fillPaint('#94a3b8'));

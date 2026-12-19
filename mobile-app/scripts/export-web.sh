@@ -13,8 +13,60 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-/home/z/my-project/public/native-preview}"
 
+# STALE-HTML GUARD: expo export WIPES the output dir — any browser/gateway
+# still holding the PREVIOUS index.html would then 404 on its bundle and show
+# a bare blank page forever ("preview blank after reload" report). Snapshot
+# the old JS bundles + assets and restore them alongside the new ones, so a
+# stale index.html ALWAYS finds its bundle.
+OLD_BUNDLES="$(mktemp -d)"
+if [ -d "$OUT/_expo/static/js/web" ]; then
+  cp -r "$OUT/_expo/static/js/web/." "$OLD_BUNDLES/" 2>/dev/null || true
+fi
+if [ -d "$OUT/assets" ]; then
+  mkdir -p "$OLD_BUNDLES/../old-assets"
+  cp -r "$OUT/assets/." "$OLD_BUNDLES/../old-assets/" 2>/dev/null || true
+fi
+
 cd "$ROOT"
+
+# CPU-fallback patch — MUST run before the export: after any npm/bun install
+# node_modules is fresh again and the patch (see the file header) would be
+# missing → browsers without WebGL crash after the intro again.
+node scripts/patch-skia-cpu-fallback.mjs
+
 bunx expo export --platform web --output-dir "$OUT"
+
+# STALE-BUNDLE SELF-HEAL: expo export wiped the dir; a browser/gateway still
+# holding the PREVIOUS index.html would 404 on its bundle (blank page) — or,
+# worse, resurrect an OBSOLETE build (e.g. the pre-shim WebGL bundle that
+# crashed GPU-less browsers with "Could not create a WebGL context").
+# Restore only NON-entry chunks; for old ENTRY bundles write a tiny
+# self-healing stub that bounces the browser to the current index.html
+# (cache-busted), at most once per 5s.
+if [ -d "$OLD_BUNDLES" ]; then
+  for f in "$OLD_BUNDLES"/*.js; do
+    [ -e "$f" ] || continue
+    name="$(basename "$f")"
+    tgt="$OUT/_expo/static/js/web/$name"
+    [ -e "$tgt" ] && continue
+    case "$name" in
+      index-*.js)
+        cat > "$tgt" <<'STUB'
+/* stale-bundle self-heal (scripts/export-web.sh): this build is obsolete;
+   bounce to the current one, cache-busted, at most once per 5s. */
+(function(){try{var n=Date.now(),t=0;try{t=+sessionStorage.getItem("nm-stale-reload")||0}catch(e){}if(n-t>5000){try{sessionStorage.setItem("nm-stale-reload",""+n)}catch(e){}location.replace(location.pathname.replace(/[^\/]*$/,"")+"index.html?_r="+n)}}catch(e){}})();
+STUB
+        echo "  stale-bundle: stubbed $name (self-heal)"
+        ;;
+      *) cp "$f" "$tgt" ;;
+    esac
+  done
+fi
+# Restore previous content-hashed assets (fonts/images referenced by stale bundles).
+if [ -d "$OLD_BUNDLES/../old-assets" ]; then
+  cp -rn "$OLD_BUNDLES/../old-assets/." "$OUT/assets/" 2>/dev/null || true
+fi
+rm -rf "$OLD_BUNDLES" "$OLD_BUNDLES/../old-assets" 2>/dev/null || true
 
 # Security playbook Layer 5: never ship JS source maps to the public preview.
 find "$OUT" -name "*.map" -type f -delete 2>/dev/null || true

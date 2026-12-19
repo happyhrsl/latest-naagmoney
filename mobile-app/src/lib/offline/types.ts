@@ -155,7 +155,7 @@ export interface Snake {
   speed: number;
   /** Accumulated score from eating food */
   score: number;
-  /** Carried chips (online only): buy-in + star values collected. Independent of score. */
+  /** Carried chips (online only): Arena Entry + star values collected. Independent of score. */
   carriedChips: number;
   /** Whether the snake is currently boosting */
   boosting: boolean;
@@ -209,10 +209,16 @@ export interface Snake {
   snapDist?: number;
 
   // ── Skin fields (Phase A, rendering in Phase C) ──
-  /** Current skin asset ID */
+  /** Skin asset ID */
   skinId: string;
   /** Skin rarity */
   rarity: SkinRarity;
+
+  // ── Neon Serpents smooth growth & eye look tracking ──
+  /** Queued eaten mass fed smoothly into score/length over subsequent ticks */
+  pendingMass?: number;
+  /** Smoothed eye-look offset in radians (-1.3..1.3) */
+  look?: number;
 }
 
 // ─── Arena Config ─────────────────────────────────────────────────────────
@@ -245,7 +251,7 @@ export interface ArenaConfig {
   mapFoodSpawnBatch: number;
 
   // ── Bots ──
-  botMix: { predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number };
+  botMix: { neon?: number; predator: number; coiler: number; baiter: number; interceptor: number; grazer: number; trapper: number; ranked: number };
   /** Normal bot score range [min, max] */
   normalBotScoreMin: number;
   normalBotScoreMax: number;

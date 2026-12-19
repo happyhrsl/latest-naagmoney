@@ -37,16 +37,25 @@ export function createExtractionState(): ExtractionState {
 const EXTRACTION_DURATION_MS = 3000;
 
 /** Maximum angle delta (radians) before extraction progress resets.
- *  FIX EXTRACT-STABLE: was 0.05 rad (≈2.9°) — tighter than the server's
- *  EXTRACT_ANGLE_TOLERANCE (0.12 rad) and tighter than real input device
+ *  FIX EXTRACT-STABLE: was 0.05 rad (≈2.9°) — tighter than real input device
  *  noise. Touch-joystick tremor (1-2px at 20-40px radius) and mouse drift
  *  near the screen center exceed 2.9° constantly, so the ring kept snapping
- *  back to 0% and refilling ("moving front and back"). 0.12 matches the
- *  server's steady-course window exactly: any ring that completes on the
- *  client is guaranteed to also pass server validation, and normal input
- *  noise no longer resets the ring. A real course change (>≈7°) still
- *  resets it. */
+ *  back to 0% and refilling ("moving front and back"). 0.12 keeps normal
+ *  input noise from resetting the ring; a real course change (>≈7°) still
+ *  resets it. See EXTRACT_SERVER_TOLERANCE below for the server-side window
+ *  this must stay compatible with. */
 const EXTRACTION_ANGLE_THRESHOLD = 0.12;
+
+/** FIX EXTRACT-TOLERANCE-SYNC (P2): the server (game-server/index.ts
+ *  handlePlayerExtraction) validates the hold window against its OWN
+ *  EXTRACT_ANGLE_TOLERANCE = 0.35 rad, measured per sample against the
+ *  window's FINAL angle. The client's 250ms reset debounce below forgives
+ *  sub-250ms course excursions — including flicks FAR beyond 0.35 rad — so
+ *  the client ring could complete and the server then REJECT the very same
+ *  window ("Extraction failed" after a finished ring). Any excursion beyond
+ *  the server tolerance now resets the ring IMMEDIATELY (no debounce); only
+ *  the tremor band [0.12, 0.35] keeps the grace window. */
+const EXTRACT_SERVER_TOLERANCE = 0.35;
 
 /** FIX EXTRACT-STABLE: the angle must exceed the threshold CONTINUOUSLY for
  *  this long before progress resets. Transient tremor spikes self-cancel in
@@ -99,11 +108,16 @@ export function updateExtractionProgress(
       // Player moved — reset progress (debounced: transient input tremor
       // below EXTRACTION_RESET_DEBOUNCE_MS doesn't jerk the ring backwards).
       // lastAngle re-locks AFTER the debounce confirms a real course change.
-      // Note: the server re-validates the 3s window itself (0.12 rad), so in
-      // the rare case a spike >0.12 rad persists toward the moment of
-      // completion, the server may still reject — the player simply holds
-      // the ring again. Normal noise never reaches that state.
-      if (state.resetPendingSince === undefined) {
+      // FIX EXTRACT-TOLERANCE-SYNC: an excursion beyond the SERVER's own
+      // tolerance (0.35 rad) resets IMMEDIATELY — the old debounce forgave
+      // sub-250ms flicks far past 0.35 rad, so the client ring could complete
+      // and the server reject the same window ("Extraction failed" after a
+      // finished ring). Only the tremor band [0.12, 0.35] keeps the grace.
+      if (wrappedDelta > EXTRACT_SERVER_TOLERANCE) {
+        state.progress = 0;
+        state.lastAngle = courseAngle;
+        state.resetPendingSince = undefined;
+      } else if (state.resetPendingSince === undefined) {
         state.resetPendingSince = nowMs();
       } else if (nowMs() - state.resetPendingSince >= EXTRACTION_RESET_DEBOUNCE_MS) {
         state.progress = 0;
@@ -145,6 +159,86 @@ export function updateExtractionProgress(
  * opts.alpha mirror of the renderer's interpolation pins the ring to the
  * exact visible head position.
  */
+/**
+ * Shared extraction progress ring + large high-contrast percentage label.
+ * Scales ring radius, stroke thickness, and typography with snake size
+ * (`bodyRadius * zoom`) while enforcing clear minimum screen sizes so both
+ * the extractor and nearby players can read it even when zoomed out.
+ *
+ * NATIVE NOTE: this is the canvas reference implementation — the Skia
+ * renderer ports these exact metrics (ringRadius/ringWidth/color ramp/
+ * typography) to drawExtractRing in SkiaOfflineRenderer.
+ */
+export function drawExtractRingGraphic(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  bodyRadius: number,
+  zoom: number,
+  progress: number,
+  isSelf = true,
+): void {
+  const safeR = Number.isFinite(bodyRadius) && bodyRadius > 0 ? bodyRadius : 9;
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const headScrR = Math.max(10, safeR * safeZoom);
+  const ringRadius = Math.max(28, headScrR * 1.65 + 14);
+  const ringWidth = Math.max(6, Math.min(18, headScrR * 0.42 + 4));
+  const clampedProgress = Math.max(0, Math.min(1, progress));
+
+  ctx.save();
+
+  // Heavy dark outer backing track for crisp contrast on dark/light backgrounds
+  ctx.beginPath();
+  ctx.arc(sx, sy, ringRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+  ctx.lineWidth = ringWidth + 4;
+  ctx.stroke();
+
+  // Subtle base ring
+  ctx.beginPath();
+  ctx.arc(sx, sy, ringRadius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = ringWidth;
+  ctx.stroke();
+
+  // Progress arc: bright cyan-white → vibrant neon emerald as extraction completes
+  const startAngle = -Math.PI / 2;
+  const endAngle = startAngle + clampedProgress * Math.PI * 2;
+  const r = Math.round(180 * (1 - clampedProgress) + 34 * clampedProgress);
+  const g = Math.round(255 * (1 - clampedProgress) + 235 * clampedProgress);
+  const b = Math.round(255 * (1 - clampedProgress) + 110 * clampedProgress);
+  const arcColor = `rgb(${r}, ${g}, ${b})`;
+
+  ctx.beginPath();
+  ctx.arc(sx, sy, ringRadius, startAngle, endAngle);
+  ctx.strokeStyle = arcColor;
+  ctx.lineWidth = ringWidth;
+  ctx.lineCap = 'round';
+  ctx.shadowColor = arcColor;
+  ctx.shadowBlur = Math.max(8, ringWidth * 1.4);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.lineCap = 'butt';
+
+  // Big bold readable percentage number above the ring (never shrinks into oblivion)
+  const pct = Math.min(100, Math.max(0, Math.floor(clampedProgress * 100)));
+  const fontPx = Math.round(Math.max(20, Math.min(36, 16 + headScrR * 0.55)));
+  const label = isSelf ? `${pct}%` : `EXTRACTING ${pct}%`;
+  const textY = sy - ringRadius - ringWidth * 0.5 - Math.max(12, fontPx * 0.65);
+
+  ctx.font = `900 ${fontPx}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(4, Math.round(fontPx * 0.24));
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
+  ctx.strokeText(label, sx, textY);
+  ctx.fillStyle = isSelf ? '#ffffff' : '#4ade80';
+  ctx.fillText(label, sx, textY);
+
+  ctx.restore();
+}
+
 export function drawExtractRing(
   ctx: CanvasRenderingContext2D,
   snake: Snake,
@@ -160,48 +254,6 @@ export function drawExtractRing(
   const hy = prevY + (snake.path.headY - prevY) * alpha + (snake.extrapY || 0);
   const sx = (hx - camera.x) * camera.zoom + viewport.width / 2;
   const sy = (hy - camera.y) * camera.zoom + viewport.height / 2;
-  const zoom = camera.zoom;
-  const ringRadius = (snake.bodyRadius + 10) * zoom;
-  const clampedProgress = Math.max(0, Math.min(1, progress));
 
-  // Outer backing ring for visibility on light/bright arena backgrounds
-  ctx.beginPath();
-  ctx.arc(sx, sy, ringRadius, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
-  ctx.lineWidth = 4 * zoom;
-  ctx.stroke();
-
-  // Background ring
-  ctx.beginPath();
-  ctx.arc(sx, sy, ringRadius, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ctx.lineWidth = 2.5 * zoom;
-  ctx.stroke();
-
-  // Progress arc: white → green
-  const startAngle = -Math.PI / 2;
-  const endAngle = startAngle + clampedProgress * Math.PI * 2;
-  const r = Math.round(255 - clampedProgress * 150);
-  const g = Math.round(255 * clampedProgress + 200 * (1 - clampedProgress));
-  const b = Math.round(255 * (1 - clampedProgress));
-
-  ctx.beginPath();
-  ctx.arc(sx, sy, ringRadius, startAngle, endAngle);
-  ctx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
-  ctx.lineWidth = 3.5 * zoom;
-  ctx.lineCap = 'round';
-  ctx.stroke();
-  ctx.lineCap = 'butt';
-
-  // Percentage text with dark outline for 100% contrast on all backgrounds
-  const pct = Math.floor(clampedProgress * 100);
-  const textY = sy - ringRadius - 10 * zoom;
-  ctx.font = `bold ${Math.round(11 * zoom)}px monospace`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-  ctx.strokeText(`${pct}%`, sx, textY);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(`${pct}%`, sx, textY);
+  drawExtractRingGraphic(ctx, sx, sy, snake.bodyRadius, camera.zoom, progress, true);
 }

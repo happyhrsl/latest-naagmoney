@@ -25,7 +25,6 @@
       },
       "infoPlist": {
         "NSUserTrackingUsageDescription": "Your data is used to show you relevant ads. Ad-free Time Passes are available if you prefer no ads at all.",
-        "NSCameraUsageDescription": "Not used by the game.",
         "ITSAppUsesNonExemptEncryption": false,
         "UIRequiresFullScreen": true
       },

@@ -17,6 +17,8 @@ import { StyleSheet, View } from 'react-native';
 
 import { SNAKE_RADIUS, CAMERA_BASE_ZOOM } from '@/lib/game/config';
 import { lightenHex, darkenHex } from '@/lib/game/snake-paints';
+import { isNeonSkinId, getNeonSkin, type NeonSkinDef } from '@/lib/game/neon-serpents';
+import { drawNeonSkinPreviewToCanvas } from '@/lib/game/neon-preview';
 
 // ─── Seeded random for deterministic per-instance behavior (web exact) ───────
 
@@ -230,17 +232,7 @@ function drawSegmentShape(
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function ShopSnakePreview({
-  colors,
-  bodyStyle = 'smooth',
-  taperStyle = 'natural',
-  segments = 18,
-  speed = 1.2,
-  scale = 0.8,
-  seed,
-  canvasW,
-  canvasH,
-}: {
+export interface ShopSnakePreviewProps {
   colors: string[];
   bodyStyle?: string;
   taperStyle?: string;
@@ -252,7 +244,139 @@ export function ShopSnakePreview({
    *  gallery/inventory keep the site's 320×80 space. */
   canvasW?: number;
   canvasH?: number;
+}
+
+/**
+ * NEON SERPENTS (2026-12-13, 893 skins): neon catalog ids (ns-* / nsx-*) render
+ * through the FAITHFUL neon pipeline — S2's drawNeonSkinPreviewToCanvas (the
+ * web GameSnakePreview resolves getNeonSkin(skinId) → drawNeonSnake). Old
+ * catalog ids keep the exact Canvas-2D preset renderer below.
+ */
+export function ShopSnakePreview(props: ShopSnakePreviewProps) {
+  const neonSkin =
+    props.seed && isNeonSkinId(props.seed) ? getNeonSkin(props.seed) : undefined;
+  if (neonSkin) {
+    return createElement(NeonSkinPreviewCanvas, {
+      skin: neonSkin,
+      canvasW: props.canvasW,
+      canvasH: props.canvasH,
+    });
+  }
+  return createElement(ClassicSnakePreview, props);
+}
+
+/** Web GameSnakePreview economy cadence: shop card thumbnails redraw at
+ *  ~18fps (55ms min interval, game-snake-preview.tsx:282). */
+const NEON_PREVIEW_MIN_INTERVAL_MS = 55;
+
+/**
+ * Neon skin canvas (web-export path) — S2's drawNeonSkinPreviewToCanvas
+ * paints the full card frame (background + neon snake) straight into the
+ * Canvas-2D context each economy tick. Loop pattern matches the classic
+ * renderer: rAF chain + IntersectionObserver pause when off-screen.
+ * Exported for DemoShopPreview.web (defensive neon routing).
+ */
+export function NeonSkinPreviewCanvas({
+  skin,
+  canvasW,
+  canvasH,
+}: {
+  skin: NeonSkinDef;
+  canvasW?: number;
+  canvasH?: number;
 }) {
+  const W = canvasW ?? 320;
+  const H = canvasH ?? 80;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animRef = useRef(0);
+  const runningRef = useRef(true);
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+
+    runningRef.current = true;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.max(1, Math.round(W * dpr));
+    c.height = Math.max(1, Math.round(H * dpr));
+
+    // WEB EXPORT (sandbox preview / expo web): STATIC preview frames.
+    //
+    // The native app animates every card (Skia, GPU — full web parity on
+    // device). The web export, however, rasterizes these canvases in
+    // SOFTWARE when previewed in headless/low-GPU browsers: 48 animated
+    // 320×80 neon previews (44-segment shadowed draws × 18fps) starve the
+    // rasterizer and crash the renderer tab. The website survives the same
+    // load on GPU-accelerated browsers only.
+    //
+    // So on web each card paints ONE correct frame immediately, and repaints
+    // on visibility re-enter (scroll) — correct-looking, stable everywhere.
+    // The animation loop below is kept for a future GPU-gated re-enable.
+    // WEB EXPORT (sandbox preview / expo web): IO-GATED STATIC FRAMES.
+    //
+    // The native app animates every card continuously (Skia GPU — full web
+    // parity on device). On the web export each card paints ONE correct
+    // frame when it becomes visible (IntersectionObserver — the website's
+    // own gate, game-snake-preview.tsx:394) and repaints on scroll re-enter.
+    //
+    // Why not a continuous loop here: in software-rasterized browsers
+    // (headless/SwiftShader) a premium skin's texture sheet build is a
+    // multi-second synchronous block — mounting 48 cards un-gated in one
+    // commit freezes the renderer for minutes. Gating to VISIBLE cards only
+    // (5-10 on screen) bounds the first-frame cost exactly like the website
+    // does, and thumbnails stay correct-looking.
+    const paintIfVisible = (): void => {
+      if (!runningRef.current) return;
+      drawNeonSkinPreviewToCanvas(c, skin, performance.now());
+    };
+
+    let isVisible = false;
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(
+            (entries) => {
+              const nowVisible = entries.some((e) => e.isIntersecting);
+              if (nowVisible && !isVisible) paintIfVisible();
+              isVisible = nowVisible;
+            },
+            { threshold: 0.0 },
+          )
+        : null;
+    if (observer) observer.observe(c);
+    else paintIfVisible(); // no IO support → draw immediately
+
+    return () => {
+      runningRef.current = false;
+      observer?.disconnect();
+    };
+  }, [skin, W, H]);
+
+  return createElement(
+    View,
+    { style: styles.fill, pointerEvents: 'none' },
+    createElement('canvas', {
+      ref: canvasRef,
+      style: {
+        display: 'block',
+        width: '100%',
+        height: '100%',
+        borderRadius: 10,
+      },
+    }),
+  );
+}
+
+function ClassicSnakePreview({
+  colors,
+  bodyStyle = 'smooth',
+  taperStyle = 'natural',
+  segments = 18,
+  speed = 1.2,
+  scale = 0.8,
+  seed,
+  canvasW,
+  canvasH,
+}: ShopSnakePreviewProps) {
   // RN-web renders <View> as a div; the raw <canvas> child is handled by the
   // browser directly (this file only ships to the web platform). The sim runs
   // in the website's exact 320×80 coordinate space — the CSS-scaled canvas

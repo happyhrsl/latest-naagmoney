@@ -58,10 +58,10 @@ export function Section03_Food() {
           gap={2}
           items={[
             <>
-              A player enters the arena with their <S>buy-in chips</S>. During the match, collecting stars from dead opponents increases their <S>carried chips</S> (buy-in + star value collected). This total is shown above the player's head.
+              A player enters the arena with their <S>Arena Entry chips</S>. During the match, collecting stars from dead opponents increases their <S>carried chips</S> (Arena Entry + star value collected). This total is shown above the player's head.
             </>,
             <>
-              <S>Carried Chips</S> = buy-in chips + collected star value. Food orbs and boost do NOT affect carried chips — they only affect score and size.
+              <S>Carried Chips</S> = Arena Entry chips + collected star value. Food orbs and boost do NOT affect carried chips — they only affect score and size.
             </>,
             <>
               When a <S>real player dies</S>, their carried chips transform into exactly <S>10 stars</S> dropped <S>along the dead player's body trail</S> (same positions as their body segments).

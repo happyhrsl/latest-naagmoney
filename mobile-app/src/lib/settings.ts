@@ -21,6 +21,10 @@ export interface GameSettings {
   /** Auto-landscape while in a match; restores orientation on exit. */
   landscapeInMatch: boolean;
   joystickSide: 'left' | 'right';
+  /** Show a direction arrow in front of your snake's head pointing where it
+   *  is steering (like slither.io's pointer). Off by default. (web
+   *  settings.ts:65) */
+  directionArrow: boolean;
 }
 
 const STORAGE_KEY = 'va.settings.v1';
@@ -35,6 +39,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   controlScheme: 'classic',
   landscapeInMatch: false,
   joystickSide: 'left',
+  directionArrow: false,
 };
 
 import { storage } from '@/lib/storage';
@@ -62,6 +67,12 @@ function readStore(): GameSettings {
           ? parsed.landscapeInMatch
           : DEFAULT_SETTINGS.landscapeInMatch,
       joystickSide: parsed.joystickSide === 'right' ? 'right' : 'left',
+      // Merge so settings added later always have safe defaults (web
+      // settings.ts:121-122 parity).
+      directionArrow:
+        typeof parsed.directionArrow === 'boolean'
+          ? parsed.directionArrow
+          : DEFAULT_SETTINGS.directionArrow,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -75,6 +86,41 @@ function persist(s: GameSettings): void {
 export function getSettings(): GameSettings {
   if (!cached) cached = readStore();
   return cached;
+}
+
+// ── AUTO-PERF (2026-12-14) ───────────────────────────────────────────────────
+// Module-level runtime degradation driven by the game loop's FPS watchdog
+// (useGameLoop.ts). When a device can't hold ~40fps the watchdog escalates:
+//   level 1 → autoPerf = true  (high-quality passes off: boost glow, fancy
+//             fills — snake-render-core reads effectivePerfMode())
+//   level 2 → + render loop throttled to 30fps (useGameLoop skips alternate
+//             frames; input send rides the rendered frame — ≥ web's 20Hz gate)
+// Recovery is hysteresis-gated (2 consecutive good windows) so flappy devices
+// don't oscillate. A user-set perfMode always forces level ≥ 1 immediately.
+let autoPerf = false;
+let autoLevel: 0 | 1 | 2 = 0;
+
+/** True when either the user enabled perfMode OR the watchdog degraded. */
+export function effectivePerfMode(): boolean {
+  return autoPerf || getSettings().perfMode;
+}
+
+/** Watchdog → render-quality level (0 full, 1 no fancy passes, 2 +30fps). */
+export function setAutoPerfLevel(level: 0 | 1 | 2): void {
+  autoLevel = level;
+  autoPerf = level >= 1;
+  if (level >= 1) {
+    // Cheap render paths read perfMode each frame via getSettings() — swap
+    // the flag in WITHOUT persisting (the device setting stays untouched).
+    cached = { ...(cached ?? readStore()), perfMode: true };
+  } else {
+    cached = readStore(); // re-read → manual perfMode honored again
+  }
+}
+
+/** Current runtime level (watchdog hysteresis bookkeeping). */
+export function readAutoPerfLevel(): 0 | 1 | 2 {
+  return autoLevel;
 }
 
 export function updateSettings(patch: Partial<GameSettings>): GameSettings {

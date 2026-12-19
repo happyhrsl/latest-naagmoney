@@ -8,17 +8,16 @@ import { installJsCrashHandler, showPendingCrashReport } from './src/lib/crash-r
 installJsCrashHandler();
 
 // ---------------------------------------------------------------------------
-// Web-only: @shopify/react-native-skia needs its CanvasKit wasm initialised
-// before any Skia canvas mounts (native builds get Skia from the native
-// module and skip this entirely). The wasm is self-hosted next to the bundle
-// (no CDN dependency). Preview-only code path — zero effect on Android/iOS.
-//
-// RETRY: a transient wasm fetch failure would otherwise crash every Skia
-// screen at mount (Skia bindings never initialise) — the game screens render
-// a hard white page. Boot retries the load before registering the root.
+// WEB SKIA BOOT — REMOVED (skia2d shim).
+// react-native-skia on web required its CanvasKit wasm (+ a WebGL context) —
+// the exact thing that hard-failed on GPU-less / hardware-acceleration-off
+// browsers ("Could not create a WebGL context" boot error) and forced every
+// preview load to fetch ~8MB of wasm BEFORE the app could even register.
+// metro.config.js now resolves @shopify/react-native-skia → src/lib/game/
+// skia2d.ts (Canvas 2D rasterizer, zero wasm, zero WebGL) on web, so boot is
+// instant and renders on every device. Native builds still load real Skia
+// from the native module (this block was already web-only).
 // ---------------------------------------------------------------------------
-const SKIA_BOOT_ATTEMPTS = 4;
-const SKIA_BOOT_RETRY_MS = 1200;
 
 // ---------------------------------------------------------------------------
 // Web-only desktop presentation (the "still poor UI" fix):
@@ -78,44 +77,9 @@ function injectDesktopPresentation(): void {
   document.head.appendChild(style);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function loadSkiaWebWithRetry(): Promise<boolean> {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  // Skia 2.14 ships lib/commonjs only (no lib/module) — try both layouts so
-  // the web preview export works regardless of the installed package layout.
-  let LoadSkiaWeb: ((opts?: unknown) => Promise<void>) | undefined;
-  try {
-    ({ LoadSkiaWeb } = require('@shopify/react-native-skia/lib/module/web/LoadSkiaWeb'));
-  } catch {
-    ({ LoadSkiaWeb } = require('@shopify/react-native-skia/lib/commonjs/web/LoadSkiaWeb'));
-  }
-  for (let attempt = 1; attempt <= SKIA_BOOT_ATTEMPTS; attempt++) {
-    try {
-      // Neither require layout resolved → treat as a failed attempt (caught
-      // below, retried, and ultimately reported by the `false` return).
-      if (!LoadSkiaWeb) {
-        throw new Error('LoadSkiaWeb not found in installed @shopify/react-native-skia layout');
-      }
-      await LoadSkiaWeb({
-        locateFile: (file: string) => `/native-preview/canvaskit/${file}`,
-      });
-      return true;
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.warn(`[skia-web] CanvasKit load attempt ${attempt}/${SKIA_BOOT_ATTEMPTS} failed:`, e);
-      if (attempt < SKIA_BOOT_ATTEMPTS) await sleep(SKIA_BOOT_RETRY_MS);
-    }
-  }
-  return false;
-}
-
 async function boot(): Promise<void> {
   if (Platform.OS === 'web') {
     injectDesktopPresentation();
-    await loadSkiaWebWithRetry();
   }
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { default: App } = require('./App');

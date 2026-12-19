@@ -3,8 +3,32 @@
 // Run: bun scripts/generate-preset-skins.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const WEB = '/home/z/nmva-website/venom-arena-client';
-const OUT = '/home/z/naagmoney-native/src/lib/game/preset-skins.ts';
+// Paths are configurable so this can be re-run on any machine to re-sync the
+// native skin registry with the live website whenever the website's skin
+// catalog changes. Override with env vars or argv:
+//   WEB_SRC=/path/to/venom-arena-client bun scripts/generate-preset-skins.ts
+//   bun scripts/generate-preset-skins.ts <web-client-dir> [out-file]
+// Defaults assume the website repo is checked out next to this one.
+import { existsSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+
+const HERE = dirname(new URL(import.meta.url).pathname);
+const REPO_ROOT = resolve(HERE, '..');
+const WEB_CANDIDATES = [
+  process.env.WEB_SRC,
+  process.argv[2],
+  resolve(REPO_ROOT, '..', 'latest-naagmoney-new-game', 'venom-arena-client'),
+  resolve(REPO_ROOT, 'website-source', 'venom-arena-client'),
+  '/home/z/nmva-website/venom-arena-client',
+].filter(Boolean) as string[];
+const WEB = WEB_CANDIDATES.find((p) => existsSync(`${p}/src/lib/game-config.ts`));
+if (!WEB) {
+  console.error('Could not find the website client. Set WEB_SRC or pass it as argv[2].');
+  console.error('Tried:\n  ' + WEB_CANDIDATES.join('\n  '));
+  process.exit(1);
+}
+const OUT = process.env.OUT_FILE || process.argv[3] || resolve(REPO_ROOT, 'src/lib/game/preset-skins.ts');
+console.log(`Reading website skins from: ${WEB}`);
 
 // ── 1. SKIN_PRESETS (free presets) ──────────────────────────────────────────
 const typesSrc = readFileSync(`${WEB}/src/components/panels/cosmetics/cosmetics-types.ts`, 'utf8');

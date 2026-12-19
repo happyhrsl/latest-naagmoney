@@ -2,9 +2,9 @@
 // ArenaSelector.tsx — 30 competitive tiers + 3 practice arenas (web parity)
 // ============================================================================
 // Web arena-selector.tsx has an ONLINE / PRACTICE mode toggle:
-//   · ONLINE  → the 30 competitive tiers (10c → 1B buy-in), server-authoritative
+//   · ONLINE  → the 30 competitive tiers (10c → 1B Arena Entry), server-authoritative
 //     multiplayer, live per-arena player counts (GET /api/arena-stats, 5s poll).
-//   · PRACTICE → the 3 offline arenas (Easy / Medium / Hard) — free, no buy-in,
+//   · PRACTICE → the 3 offline arenas (Easy / Medium / Hard) — free, no Arena Entry,
 //     played locally against the on-device bot engine (500 AI snakes).
 // This component mirrors that exactly: joins go through onJoin (online, gated)
 // or onJoinOffline (local practice, no gate).
@@ -15,7 +15,7 @@
 //   threw TypeError on the first successful poll. The payload is now parsed
 //   defensively (both shapes tolerated) and the web-parity lobby info is
 //   rendered: players/maxPlayers for the player's region, sibling-shard rows
-//   with FRESH badges, buy-in affordability states (bankedChips vs buyIn,
+//   with FRESH badges, Arena Entry affordability states (bankedChips vs buyIn,
 //   web copy verbatim) and the "Jump to highest affordable" shortcut.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -752,7 +752,7 @@ export function ArenaSelector({
                         </View>
                       </View>
                       <View style={styles.statBlock}>
-                        <Text style={styles.statLabel}>Buy-In</Text>
+                        <Text style={styles.statLabel}>Arena Entry</Text>
                         <Text
                           style={[
                             styles.statValueBuy,
@@ -823,7 +823,7 @@ export function ArenaSelector({
                         combined. Every real join displaces a bot, so you always spawn near the action. Collect star chips
                         from defeated <Text style={{ fontWeight: '700' }}>real</Text> players (bots never drop stars) and
                         extract alive to bank. Commission: <Text style={{ fontWeight: '700' }}>0% with ≤3 real players</Text>,{' '}
-                        <Text style={{ fontWeight: '700' }}>20% with ≥4</Text>. Die and your buy-in is gone.
+                        <Text style={{ fontWeight: '700' }}>20% with ≥4</Text>. Die and your Arena Entry is gone.
                       </Text>
                       <Pressable
                         style={({ pressed }) => [
@@ -934,8 +934,8 @@ export function ArenaSelector({
                           </Text>
                         </View>
                         {/* AR6 (web :573-590): shard meta = the SAME stacked
-                            "Online" / "Buy-In" labeled blocks as the primary
-                            row, with the FULL buy-in ({buyIn.toLocaleString()}c). */}
+                            "Online" / "Arena Entry" labeled blocks as the primary
+                            row, with the FULL Arena Entry ({buyIn.toLocaleString()}c). */}
                         <View style={styles.cardRight}>
                           {/* AR6 (web :574) — shard Online block keeps the same mr-1.5. */}
                           <View style={styles.statBlockOnline}>
@@ -948,7 +948,7 @@ export function ArenaSelector({
                             </View>
                           </View>
                           <View style={styles.statBlock}>
-                            <Text style={styles.statLabel}>Buy-In</Text>
+                            <Text style={styles.statLabel}>Arena Entry</Text>
                             <Text
                               style={[
                                 styles.statValueBuy,
@@ -1014,7 +1014,7 @@ export function ArenaSelector({
                   </View>
                   <View style={styles.cardRight}>
                     <View style={styles.statBlock}>
-                      <Text style={styles.statLabel}>Buy-In</Text>
+                      <Text style={styles.statLabel}>Arena Entry</Text>
                       <Text style={[styles.statValueBuy, { color: theme.emerald400 }]}>FREE</Text>
                     </View>
                     <View style={[expanded ? { transform: [{ translateX: 4 }] } : null]}>
@@ -1274,10 +1274,10 @@ function makeStyles() {
   // only; the fixed w-20/w-28 classes apply at lg: desktop, not mobile).
   // A minWidth here (was 76) inflated each block ~15-30px → the right cluster
   // measured 176px vs the web's 129px, squeezed the description to 146px
-  // (web 225px) and pushed ONLINE/BUY-IN off the PWA alignment.
+  // (web 225px) and pushed ONLINE/ARENA ENTRY off the PWA alignment.
   statBlock: { alignItems: 'flex-end' },
   // web Online block carries mr-1.5 (6px) on TOP of the row gap-1.5 — 12px
-  // between ONLINE and BUY-IN columns measured live on the PWA.
+  // between ONLINE and ARENA ENTRY columns measured live on the PWA.
   statBlockOnline: { alignItems: 'flex-end', marginRight: 6 },
   statLabel: {
     color: theme.slate500,

@@ -6,7 +6,7 @@
 //
 // Views (web tabs, same labels): My Inventory · 🎨 Skin & Effect Gallery ·
 // Backgrounds · 🧬 Genetic Pattern Lab. Gallery category filters (web exact):
-// 🌈 All Items / 🐍 Ready Presets (Free!) / ✨ Premium Shop.
+// 🌈 All Items / ⚡ Neon Serpents (893) / 🐍 Ready Presets (Free!) / ✨ Premium Shop.
 //
 // Catalog (all prices/values 1:1 with the web):
 //   • Gallery = PRESET_SKINS (web SKIN_PRESETS) ONLY — the web shop never sells
@@ -23,10 +23,10 @@
 //     action='buy' when unowned (server deducts chips, unlocks AND equips the
 //     fresh purchase atomically) or action='equip' when owned (server sets
 //     currentSkin). One request — no separate current-skin call.
-//   • Free presets + legacy engine defaults: POST /api/player/current-skin
-//     { skinId }.
+//   • Free presets + legacy engine defaults + NEON SERPENTS (893-skin
+//     catalog, all free): POST /api/player/current-skin { skinId }.
 //   • Backgrounds: POST /api/player/background { backgroundId } (ids validated
-//     against the web's 58-theme catalog: bg-classic-dark … bg-aurora-borealis).
+//     against the web's 75-theme bg2-* catalog (2026-12-14; old bg-* ids fall back).
 //   • Genetic Lab: local save (venom_custom_skin_state) + POST
 //     /api/player/custom-skins with the WEB body shape
 //     { name, colors, bodyStyle, taperStyle, glow, id? } — deploy upserts
@@ -55,11 +55,12 @@ import { DemoShopPreview } from '@/components/DemoShopPreview';
 import { BackgroundSwatchPreview } from '@/components/BackgroundSwatchPreview';
 import { trackPreviewVisibility } from '@/components/preview-visibility';
 import { getWebBgSpec } from '@/lib/game/web-theme-specs';
+import { BACKGROUND_THEMES } from '@/lib/game/background-themes';
 import { WEB_SKIN_PRESETS } from '@/lib/game/web-presets';
 import { getPresetVisualProps, getPatternVisualProps } from '@/lib/game/preset-visuals';
 import { getDemoSkin } from '@/lib/game/demo-skin-data';
 import { getDemoSkin as getWebDemoMeta } from '@/lib/game/web-demo/demo-skins';
-import { apiJson } from '@/lib/api';
+import { apiJson, ApiError } from '@/lib/api';
 import {
   theme,
   Panel,
@@ -85,6 +86,16 @@ import {
 import { useAuth } from '@/state/AuthProvider';
 import { haptic } from '@/lib/haptics';
 import { playSfx } from '@/lib/audio';
+import { NEON_SKINS, type NeonSkinDef } from '@/lib/game/neon-serpents';
+import { NEON_ECONOMY } from '@/lib/game/neon-economy.generated';
+import {
+  packSkinIds,
+  packSummary,
+  STARTER_PACK_COUNT,
+  LEGENDARY_PACK_COUNT,
+  type PackTier,
+} from '@/lib/game/skin-packs';
+import { NeonSkinCard } from '@/components/panels/shop/NeonSkinCard';
 import {
   DEFAULT_SKINS,
   registerSkinAsset,
@@ -116,7 +127,15 @@ const LAB_SKIN_ID = 'custom-lab-skin';
 const WEB_DEFAULT_SEQUENCE = ['#06b6d4', '#a855f7', '#06b6d4', '#a855f7'];
 
 type ShopView = 'inventory' | 'presets' | 'backgrounds' | 'editor';
-type CategoryFilter = 'all' | 'presets' | 'premium';
+type CategoryFilter = 'all' | 'neon' | 'presets' | 'premium';
+// Premium Shop sub-tabs (web cosmetics/cosmetics-types.ts PREMIUM_SUB_TABS).
+type PremiumSub = 'rare' | 'epic' | 'legendary' | 'packs';
+const PREMIUM_SUB_TABS: { id: PremiumSub; label: string }[] = [
+  { id: 'rare', label: '🔵 Rare' },
+  { id: 'epic', label: '🟣 Epic' },
+  { id: 'legendary', label: '🟡 Legendary' },
+  { id: 'packs', label: '🎁 Buy Pack' },
+];
 type BodyStyle =
   | 'smooth'
   | 'dragon'
@@ -161,10 +180,13 @@ const VIEW_TABS: Array<{
   { id: 'editor', label: '🧬 Genetic Pattern Lab' },
 ];
 
+// Web parity (cosmetics-types.ts CATEGORY_TABS): Presets / Premium Shop / All.
+// Neon skins live inside Premium Shop's rarity sub-tabs (🔵/🟣/🟡) + the All
+// view — there is no standalone Neon tab on the website.
 const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
-  { id: 'all', label: '🌈 All Items' },
   { id: 'presets', label: '🐍 Ready Presets (Free!)' },
   { id: 'premium', label: '✨ Premium Shop' },
+  { id: 'all', label: '🌈 All Items' },
 ];
 
 // ─── Web-exact RENDERED palette (canvas-pixel verified 2026-11-24) ──────────
@@ -302,70 +324,17 @@ const TAPER_OPTIONS: Array<{ id: TaperStyle; label: string }> = [
   { id: 'heavy', label: 'Heavy Head' },
 ];
 
-/** The 58 arena background themes (web BACKGROUND_THEMES — same ids/names). */
-const BG_THEMES: BgTheme[] = [
-  // ── Original themes (dark) ──
-  { id: 'bg-classic-dark', name: 'Classic Dark', category: 'dark', c1: '#0a0a0f', accent: '#ef4444' },
-  { id: 'bg-neon-synthwave', name: 'Neon Synthwave', category: 'dark', c1: '#1a1033', c2: '#0d0a1f', accent: '#ec4899' },
-  { id: 'bg-venom-pit', name: 'Venom Pit', category: 'dark', c1: '#0d1b12', c2: '#050a06', accent: '#34d399' },
-  { id: 'bg-deep-ocean', name: 'Deep Ocean', category: 'dark', c1: '#07253a', c2: '#04121e', accent: '#38bdf8' },
-  { id: 'bg-desert-pit', name: 'Desert Pit', category: 'dark', c1: '#2a1f12', c2: '#140f08', accent: '#f59e0b' },
-  { id: 'bg-blood-moon', name: 'Blood Moon', category: 'dark', c1: '#1c0b10', c2: '#070304', accent: '#ef4444' },
-  { id: 'bg-nebula', name: 'Nebula', category: 'dark', c1: '#05050c', accent: '#8b5cf6' },
-  { id: 'bg-championship-gold', name: 'Championship Gold', category: 'dark', c1: '#15130c', c2: '#0a0906', accent: '#eab308' },
-  // ── Light themes ──
-  { id: 'bg-ivory-matrix', name: 'Ivory Matrix', category: 'light', c1: '#c0cad6', accent: '#10b981' },
-  { id: 'bg-sakura-blossom', name: 'Sakura Blossom', category: 'light', c1: '#d4b4c6', c2: '#c4a0b4', accent: '#ec4899' },
-  { id: 'bg-arctic-frost', name: 'Arctic Frost', category: 'light', c1: '#a4c8dc', c2: '#8cb8cc', accent: '#06b6d4' },
-  { id: 'bg-sunlight-meadow', name: 'Sunlight Meadow', category: 'light', c1: '#b4cca6', c2: '#9eb890', accent: '#84cc16' },
-  { id: 'bg-lavender-haze', name: 'Lavender Haze', category: 'light', c1: '#c4b4d6', c2: '#ae9ec2', accent: '#a855f7' },
-  { id: 'bg-desert-sand', name: 'Desert Sand', category: 'light', c1: '#d2c2a6', c2: '#bcac90', accent: '#f59e0b' },
-  { id: 'bg-paper-blueprint', name: 'Paper Blueprint', category: 'light', c1: '#a0bbd6', accent: '#2563eb' },
-  { id: 'bg-pearl-hex', name: 'Pearl Hex', category: 'light', c1: '#c2c8d2', c2: '#acb2bc', accent: '#94a3b8' },
-  { id: 'bg-mint-horizon', name: 'Mint Horizon', category: 'light', c1: '#a0d0c2', c2: '#8cbcaa', accent: '#14b8a6' },
-  { id: 'bg-peach-sunrise', name: 'Peach Sunrise', category: 'light', c1: '#d6b49e', c2: '#c2a08a', accent: '#f97316' },
-  { id: 'bg-alabaster-marble', name: 'Alabaster Marble', category: 'light', c1: '#c4ccd6', c2: '#b0b8c2', accent: '#475569' },
-  { id: 'bg-celestial-dawn', name: 'Celestial Dawn', category: 'light', c1: '#b6b0d2', c2: '#a09abe', accent: '#6366f1' },
-  { id: 'bg-champagne-luxe', name: 'Champagne Luxe', category: 'light', c1: '#d0c4a4', c2: '#baae8e', accent: '#d97706' },
-  { id: 'bg-glacier-crystal', name: 'Glacier Crystal', category: 'light', c1: '#9ec8d0', c2: '#88b2ba', accent: '#0d9488' },
-  { id: 'bg-rose-quartz', name: 'Rose Quartz', category: 'light', c1: '#d2aab2', accent: '#f43f5e' },
-  { id: 'bg-vanilla-chalk', name: 'Vanilla Chalk', category: 'light', c1: '#d2ccae', accent: '#a16207' },
-  { id: 'bg-skyline-vista', name: 'Skyline Vista', category: 'light', c1: '#9ec0dc', c2: '#88aac4', accent: '#0ea5e9' },
-  { id: 'bg-cotton-candy', name: 'Cotton Candy', category: 'light', c1: '#d2b0d2', c2: '#bc9abc', accent: '#f472b6' },
-  { id: 'bg-breeze-wave', name: 'Breeze Wave', category: 'light', c1: '#9eccd2', c2: '#86b6bc', accent: '#06b6d4' },
-  { id: 'bg-linen-grid', name: 'Linen Grid', category: 'light', c1: '#cac0ac', accent: '#b45309' },
-  { id: 'bg-opal-shimmer', name: 'Opal Shimmer', category: 'light', c1: '#c4b4d2', c2: '#ae9ebe', accent: '#8b5cf6' },
-  { id: 'bg-nordic-birch', name: 'Nordic Birch', category: 'light', c1: '#bac2ba', c2: '#a4aca4', accent: '#16a34a' },
-  { id: 'bg-morning-dew', name: 'Morning Dew', category: 'light', c1: '#a8ceb4', c2: '#92b89e', accent: '#10b981' },
-  { id: 'bg-silver-circuit', name: 'Silver Circuit', category: 'light', c1: '#bcc2cc', accent: '#475569' },
-  { id: 'bg-dawn-mirage', name: 'Dawn Mirage', category: 'light', c1: '#d2aab0', c2: '#bc949a', accent: '#e11d48' },
-  // ── Vibrant themes ──
-  { id: 'bg-cyberpunk-neon', name: 'Cyberpunk Neon', category: 'vibrant', c1: '#180e29', c2: '#0d0718', accent: '#facc15' },
-  { id: 'bg-vaporwave-sunset', name: 'Vaporwave Sunset', category: 'vibrant', c1: '#280842', c2: '#150702', accent: '#f43f5e' },
-  { id: 'bg-emerald-matrix', name: 'Emerald Matrix', category: 'vibrant', c1: '#022c22', c2: '#011713', accent: '#10b981' },
-  { id: 'bg-ruby-inferno', name: 'Ruby Inferno', category: 'vibrant', c1: '#2b0707', c2: '#120202', accent: '#ef4444' },
-  { id: 'bg-cosmic-void', name: 'Cosmic Void', category: 'vibrant', c1: '#030712', accent: '#a855f7' },
-  { id: 'bg-electric-ocean', name: 'Electric Ocean', category: 'vibrant', c1: '#082f49', c2: '#02131e', accent: '#06b6d4' },
-  { id: 'bg-golden-pharaoh', name: 'Golden Pharaoh', category: 'vibrant', c1: '#17120a', c2: '#0c0905', accent: '#eab308' },
-  { id: 'bg-toxic-wasteland', name: 'Toxic Wasteland', category: 'vibrant', c1: '#14280f', c2: '#070f05', accent: '#84cc16' },
-  { id: 'bg-amethyst-cavern', name: 'Amethyst Cavern', category: 'vibrant', c1: '#250540', c2: '#0e0118', accent: '#c084fc' },
-  { id: 'bg-sunset-horizon', name: 'Sunset Horizon', category: 'vibrant', c1: '#2c0d05', c2: '#120401', accent: '#fb923c' },
-  { id: 'bg-solar-flare', name: 'Solar Flare', category: 'vibrant', c1: '#2c1102', c2: '#120400', accent: '#f59e0b' },
-  { id: 'bg-bioluminescence', name: 'Bioluminescence', category: 'vibrant', c1: '#042f2e', c2: '#011414', accent: '#2dd4bf' },
-  { id: 'bg-retro-arcade', name: 'Retro Arcade', category: 'vibrant', c1: '#180e29', accent: '#ec4899' },
-  { id: 'bg-glitch-dimension', name: 'Glitch Dimension', category: 'vibrant', c1: '#09090b', accent: '#06b6d4' },
-  { id: 'bg-obsidian-dragon', name: 'Obsidian Dragon', category: 'vibrant', c1: '#180505', c2: '#080202', accent: '#dc2626' },
-  { id: 'bg-quantum-lattice', name: 'Quantum Lattice', category: 'vibrant', c1: '#0f172a', c2: '#030712', accent: '#6366f1' },
-  { id: 'bg-tropicana', name: 'Tropicana', category: 'vibrant', c1: '#042f2e', c2: '#141235', accent: '#ea580c' },
-  { id: 'bg-midnight-sapphire', name: 'Midnight Sapphire', category: 'vibrant', c1: '#031c38', c2: '#010914', accent: '#3b82f6' },
-  { id: 'bg-molten-magma', name: 'Molten Magma', category: 'vibrant', c1: '#240901', c2: '#0d0200', accent: '#ff6b00' },
-  { id: 'bg-prism-rainbow', name: 'Prism Rainbow', category: 'vibrant', c1: '#0d0c14', accent: '#d946ef' },
-  { id: 'bg-cyber-grid-2099', name: 'Cyber Grid 2099', category: 'vibrant', c1: '#021b18', accent: '#22c55e' },
-  { id: 'bg-royal-velvet', name: 'Royal Velvet', category: 'vibrant', c1: '#24061d', c2: '#0d010b', accent: '#fbbf24' },
-  { id: 'bg-galactic-supernova', name: 'Galactic Supernova', category: 'vibrant', c1: '#18082e', c2: '#05020a', accent: '#38bdf8' },
-  { id: 'bg-circuit-board', name: 'Circuit Board', category: 'vibrant', c1: '#062314', c2: '#020f08', accent: '#4ade80' },
-  { id: 'bg-aurora-borealis', name: 'Aurora Borealis', category: 'vibrant', c1: '#032128', c2: '#140827', accent: '#2dd4bf' },
-];
+/** The 75 arena background themes (2026-12-14 web bg2-* catalog). Derived
+ *  from the native catalog so the shop can never drift from the in-game
+ *  rendering; old bg-* equipped ids fall back to the first theme in-game. */
+const BG_THEMES: BgTheme[] = BACKGROUND_THEMES.map((t) => ({
+  id: t.id,
+  name: t.name,
+  category: t.category ?? 'dark',
+  c1: t.base.colors[0],
+  ...(t.base.colors.length > 1 ? { c2: t.base.colors[1] } : {}),
+  accent: `rgb(${t.accentRgb})`,
+}));
 
 const BG_COUNTS: Record<BgFilter, number> = {
   all: BG_THEMES.length,
@@ -883,12 +852,60 @@ function SkinCard({
 
 export function ShopPanel() {
   const styles = useStyles(makeStyles);
-  const { player, refresh } = useAuth();
+  const { player, refresh, setPlayer } = useAuth();
 
   // View state (web defaults: shopView='presets', category='all')
   const [shopView, setShopView] = useState<ShopView>('presets');
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>('all');
   const [bgFilter, setBgFilter] = useState<BgFilter>('all');
+
+  // NEON CATALOG PAGING (web cosmetics-shop.tsx:99-113): the catalog has 893
+  // skins and every card owns a live preview — rendering all of them at once
+  // would allocate hundreds of canvases. Filter by the catalog's own
+  // categories ('All' + 'Classic' = non-premium + every distinct ns.cat in
+  // catalog order) and reveal 48 cards at a time.
+  const [neonCat, setNeonCat] = useState<string>('All');
+  const [neonShown, setNeonShown] = useState(48);
+  const neonCats = useMemo(() => {
+    const seen: string[] = ['All', 'Classic'];
+    for (const ns of NEON_SKINS) {
+      if (ns.cat && !seen.includes(ns.cat)) seen.push(ns.cat);
+    }
+    return seen;
+  }, []);
+  const neonFiltered = useMemo(
+    () =>
+      NEON_SKINS.filter(
+        (ns) =>
+          neonCat === 'All' ||
+          (neonCat === 'Classic' ? !ns.prem : ns.cat === neonCat),
+      ),
+    [neonCat],
+  );
+
+  // ── Premium Shop sub-tabs (web cosmetics-shop.tsx): 🔵 Rare / 🟣 Epic /
+  // 🟡 Legendary / 🎁 Buy Pack. Neon skins are grouped by their AUTHORED rarity
+  // from NEON_ECONOMY (web :119-127), not a cost heuristic. Buy Pack browses the
+  // deterministic packs from skin-packs.ts; its buy buttons are "Coming soon"
+  // (checkout is finalised server-side — same as the web).
+  const [premiumSub, setPremiumSub] = useState<PremiumSub>('rare');
+  const [viewPack, setViewPack] = useState<{ tier: PackTier; index: number } | null>(null);
+  const [packShown, setPackShown] = useState(48);
+  const neonByRarity = useMemo(() => {
+    const g: Record<'rare' | 'epic' | 'legendary', typeof NEON_SKINS> = { rare: [], epic: [], legendary: [] };
+    for (const ns of NEON_SKINS) {
+      const r = NEON_ECONOMY[ns.id]?.r ?? (ns.prem ? 'epic' : 'rare');
+      g[r].push(ns);
+    }
+    return g;
+  }, []);
+  // id → display name for the Buy Pack "view skins" list (catalog + manufactured).
+  const skinNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const ns of NEON_SKINS) m.set(ns.id, ns.name);
+    for (const c of ALL_COSMETICS) if (c.type === 'skin') m.set(c.id, c.name);
+    return m;
+  }, []);
 
   // Genetic Lab state (loaded from the stored custom-skin state, like web)
   const [customState, setCustomState] = useState<LocalCustomSkinState | null>(() => loadLocalCustomSkinState());
@@ -1007,6 +1024,85 @@ export function ShopPanel() {
       await refresh();
     } catch (e) {
       setError((e as Error).message || 'Action failed.');
+    } finally {
+      if (aliveRef.current) setBusyId(null);
+    }
+  };
+
+  /**
+   * Neon Serpents equip — web handleEquipNeonSkin parity
+   * (cosmetics-shop.tsx:252-279): NO chips check (the whole 893-skin catalog
+   * is free), the stored custom-skin state keeps its lab segments but the
+   * useCustomSkin override clears, the profile updates OPTIMISTICALLY
+   * (web optimisticProfile), then POST /api/player/current-skin { skinId }.
+   * Server refusal rolls the profile back with an error toast (FIX
+   * EQUIP-SYNC P2); a network failure keeps the local choice — the next
+   * refresh re-syncs (web :278).
+   */
+  const equipNeonSkin = async (ns: NeonSkinDef) => {
+    if (!player || busyId) return;
+    // NEON ECONOMY PARITY (2026-12-19): the website SELLS the 893 neon skins for
+    // chips (NEON_ECONOMY) and buys them through the same chip-charging cosmetic
+    // route as premium skins; the app previously treated the whole catalog as
+    // FREE. Now: free/owned skins equip as before; an unowned PRICED skin must
+    // be bought first (chips check → POST cosmetic action:'buy' → server deducts
+    // + unlocks + equips atomically), exactly like equipManufactured.
+    const unlocked = Array.isArray(player.unlockedSkins) ? player.unlockedSkins : [];
+    const cost = NEON_ECONOMY[ns.id]?.c ?? 0;
+    const owned = cost === 0 || unlocked.includes(ns.id);
+    if (!owned && player.bankedChips < cost) {
+      playSfx('click');
+      setError(`You need ${cost} chips to unlock ${ns.name}! Play matches to earn chips.`);
+      return;
+    }
+    setBusyId(ns.id);
+    setError(null);
+    setMsg(null);
+    playSfx('click');
+    haptic('tickOn');
+    const before = player;
+    const next: LocalCustomSkinState = {
+      ...(customState ?? { useCustomSkin: false, currentSkin: ns.id, customSkinSegments: [] }),
+      useCustomSkin: false,
+      currentSkin: ns.id,
+      customSkinSegments: customState?.customSkinSegments || [],
+    };
+    saveLocalCustomSkinState(next);
+    setCustomState(next);
+    // The runtime custom-override cache is no longer authoritative — the
+    // engine resolves ns-* / nsx-* ids through the neon registry (S1 port),
+    // mirroring the web renderer's customState.useCustomSkin check.
+    removeCustomSkinData('player');
+    // Optimistic profile (web optimisticProfile:167-171) — update at once;
+    // roll back ONLY if the server refuses.
+    setPlayer({ ...before, currentSkin: ns.id });
+    try {
+      if (!owned) {
+        // BUY: the server deducts chips, unlocks AND equips atomically.
+        await apiJson('/api/player/cosmetic', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'buy', skinId: ns.id }),
+        });
+        setMsg(`Unlocked & Equipped ${ns.name}! -${cost} CHIPS`);
+        haptic('cash');
+        playSfx('cash');
+        await refresh(); // pull fresh chips + unlockedSkins
+      } else {
+        // Owned / free → plain equip.
+        await apiJson('/api/player/current-skin', {
+          method: 'POST',
+          body: JSON.stringify({ skinId: ns.id }),
+        });
+        setMsg(`Equipped Neon Serpent: ${ns.name}! Ready for Battle Arena.`);
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.status > 0) {
+        // Server rejection (web :274-277) — restore the previous profile.
+        setPlayer(before);
+        setError((e as Error).message || 'The server rejected the change — your previous skin is still equipped.');
+      }
+      // Network failure (ApiError status 0): web :278 keeps the local
+      // choice; the next refresh re-syncs.
     } finally {
       if (aliveRef.current) setBusyId(null);
     }
@@ -1280,6 +1376,10 @@ export function ShopPanel() {
   const isSkinActive = (id: string) => customState?.useCustomSkin !== true && p.currentSkin === id;
   const isCustomSkinActive = (id: string) =>
     customState?.useCustomSkin === true && customState.currentSkin === id;
+  // Web isNeonActive (cosmetics-shop.tsx:128-129) — the equipped neon id wins
+  // unless a custom lab skin override is active.
+  const isNeonActive = (ns: NeonSkinDef) =>
+    customState?.useCustomSkin !== true && p.currentSkin === ns.id;
 
   const deployedUniqueColors = [
     ...new Set(customState?.customSkinSegments?.map((seg) => seg.color) ?? []),
@@ -1291,7 +1391,17 @@ export function ShopPanel() {
     (customState?.customSkinSegments?.length ?? 0) > 0;
 
   const showPresetsTab = activeCategory === 'all' || activeCategory === 'presets';
-  const showPremiumTab = activeCategory === 'all' || activeCategory === 'premium';
+  const showNeonTab = activeCategory === 'all' || activeCategory === 'neon';
+  // The flat manufactured grid shows only under "All". The Premium category now
+  // uses the website's rarity sub-tabs (Rare/Epic/Legendary) + Buy Pack.
+  const showPremiumTab = activeCategory === 'all';
+  const premiumActive = activeCategory === 'premium';
+  const showPacks = premiumActive && premiumSub === 'packs';
+  const showPremiumRarity = premiumActive && premiumSub !== 'packs';
+  const premiumRarityNeon = showPremiumRarity ? neonByRarity[premiumSub as 'rare' | 'epic' | 'legendary'] : [];
+  const premiumRarityManufactured = showPremiumRarity
+    ? manufacturedSkins.filter((c) => (c.rarity ?? 'legendary') === premiumSub)
+    : [];
   const bgThemes =
     bgFilter === 'all' ? BG_THEMES : BG_THEMES.filter((t) => t.category === bgFilter);
 
@@ -1512,6 +1622,31 @@ export function ShopPanel() {
             })}
           </View>
 
+          {/* Premium Shop sub-tabs (web cosmetics-shop.tsx:950) — only while the
+              Premium Shop category is selected: 🔵 Rare / 🟣 Epic / 🟡 Legendary
+              / 🎁 Buy Pack. */}
+          {premiumActive ? (
+            <View style={styles.filterWrap}>
+              {PREMIUM_SUB_TABS.map((t) => {
+                const active = premiumSub === t.id;
+                return (
+                  <Pressable
+                    key={t.id}
+                    style={[styles.filterChip, active && styles.filterChipActive]}
+                    onPress={() => {
+                      playSfx('click');
+                      setPremiumSub(t.id);
+                      setViewPack(null);
+                      setNeonShown(48);
+                    }}
+                  >
+                    <Text style={[styles.filterText, active && styles.filterTextActive]}>{t.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
           {showPresetsTab
             ? freeCatalog.map((asset) => {
                 const meta = webMetaFor(asset.id);
@@ -1560,6 +1695,255 @@ export function ShopPanel() {
                 );
               })
             : null}
+
+          {/* PREMIUM SHOP — Rare / Epic / Legendary sub-tab: neon skins grouped
+              by their authored NEON_ECONOMY rarity + manufactured skins of that
+              tier (web cosmetics-shop.tsx:119-134, 1101). */}
+          {showPremiumRarity ? (
+            <>
+              {premiumRarityManufactured.map((item) => {
+                const isOwned = ownedIds.has(item.id);
+                const isPassSkin = PASS_SKIN_IDS.has(item.id);
+                const meta = webMetaFor(item.id);
+                return (
+                  <SkinCard
+                    key={item.id}
+                    skinId={item.id}
+                    name={item.name}
+                    colors={colorsForSkin(item)}
+                    equipped={isSkinActive(item.id)}
+                    owned={isOwned}
+                    isPassSkin={isPassSkin}
+                    cost={item.cost}
+                    canAfford={!isPassSkin && p.bankedChips >= item.cost}
+                    busy={busyId === item.id}
+                    description={item.description ?? meta?.description}
+                    accent="emerald"
+                    onPress={() => void equipManufactured(item)}
+                  />
+                );
+              })}
+              {premiumRarityNeon.slice(0, neonShown).map((ns) => (
+                <NeonSkinCard
+                  key={ns.id}
+                  skin={ns}
+                  active={isNeonActive(ns)}
+                  busy={busyId === ns.id}
+                  cost={NEON_ECONOMY[ns.id]?.c ?? 0}
+                  owned={
+                    (NEON_ECONOMY[ns.id]?.c ?? 0) === 0 ||
+                    (Array.isArray(player?.unlockedSkins) ? player.unlockedSkins : []).includes(ns.id)
+                  }
+                  onPress={() => void equipNeonSkin(ns)}
+                />
+              ))}
+              {neonShown < premiumRarityNeon.length ? (
+                <Pressable
+                  style={({ pressed }) => [styles.neonLoadMore, pressed && styles.pressed]}
+                  onPress={() => {
+                    playSfx('click');
+                    setNeonShown((n) => n + 48);
+                  }}
+                >
+                  <Text style={styles.neonLoadMoreText}>
+                    Load more ({premiumRarityNeon.length - neonShown} left)
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          ) : null}
+
+          {/* BUY PACK sub-tab (web cosmetics-shop.tsx:969-1075). Packs bundle many
+              skins; buy buttons are "Coming soon" (checkout finalised server-side,
+              same as web). */}
+          {showPacks ? (
+            viewPack ? (
+              (() => {
+                const ids = packSkinIds(viewPack.tier, viewPack.index);
+                const sm = packSummary(viewPack.tier, viewPack.index);
+                const title =
+                  viewPack.tier === 'founders'
+                    ? "Founder's Pack"
+                    : `${viewPack.tier === 'starter' ? 'Starter' : 'Legendary'} Pack ${viewPack.index + 1}`;
+                return (
+                  <View style={{ gap: 8 }}>
+                    <View style={styles.packDetailHeader}>
+                      <Pressable
+                        style={styles.packBackBtn}
+                        onPress={() => {
+                          playSfx('click');
+                          setViewPack(null);
+                          setPackShown(48);
+                        }}
+                      >
+                        <Text style={styles.packBackText}>← Back to packs</Text>
+                      </Pressable>
+                      <Text style={styles.packDetailTitle}>{title}</Text>
+                      <Text style={styles.packDetailMeta}>
+                        {sm.total} skins · {sm.rare}R / {sm.epic}E / {sm.legendary}L
+                      </Text>
+                    </View>
+                    <View style={styles.packGrid}>
+                      {ids.slice(0, packShown).map((id) => {
+                        const r = NEON_ECONOMY[id]?.r ?? 'legendary';
+                        return (
+                          <View key={id} style={styles.packSkinRow}>
+                            <Text style={styles.packSkinName} numberOfLines={1}>
+                              {skinNameById.get(id) ?? id}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.packRarityChip,
+                                r === 'legendary'
+                                  ? styles.packRarityLegendary
+                                  : r === 'epic'
+                                    ? styles.packRarityEpic
+                                    : styles.packRarityRare,
+                              ]}
+                            >
+                              {r[0].toUpperCase()}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                    {packShown < ids.length ? (
+                      <Pressable
+                        style={({ pressed }) => [styles.neonLoadMore, pressed && styles.pressed]}
+                        onPress={() => {
+                          playSfx('click');
+                          setPackShown((n) => n + 48);
+                        }}
+                      >
+                        <Text style={styles.neonLoadMoreText}>Load more ({ids.length - packShown} left)</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })()
+            ) : (
+              <View style={{ gap: 12 }}>
+                <Text style={styles.packIntro}>
+                  Packs unlock many skins at once. Each tier splits the whole collection into
+                  non-overlapping packs — pick any pack and see exactly what&apos;s inside. Checkout
+                  is being finalised; the buy buttons go live once payment is connected.
+                </Text>
+                {(
+                  [
+                    { tier: 'starter' as PackTier, name: 'Starter Pack', price: '$4.99', count: STARTER_PACK_COUNT },
+                    { tier: 'legendary' as PackTier, name: 'Legendary Pack', price: '$9.99', count: LEGENDARY_PACK_COUNT },
+                    { tier: 'founders' as PackTier, name: "Founder's Pack", price: '$19.99', count: 1 },
+                  ]
+                ).map((grp) => (
+                  <View key={grp.tier} style={{ gap: 6 }}>
+                    <Text style={styles.packTierHeading}>
+                      <Text style={styles.packTierPrice}>{grp.price}</Text> {grp.name}{' '}
+                      {grp.count === 1 ? '(everything)' : `(${grp.count} packs)`}
+                    </Text>
+                    {Array.from({ length: grp.count }).map((_, i) => {
+                      const sm = packSummary(grp.tier, i);
+                      const label = grp.tier === 'founders' ? grp.name : `${grp.name} ${i + 1}`;
+                      return (
+                        <View key={i} style={styles.packCard}>
+                          <View style={styles.packCardTop}>
+                            <Text style={styles.packCardName}>{label}</Text>
+                            <Text style={styles.packCardPrice}>{grp.price}</Text>
+                          </View>
+                          <Text style={styles.packCardMeta}>
+                            {sm.total} skins · {sm.rare}R / {sm.epic}E / {sm.legendary}L
+                          </Text>
+                          <View style={styles.packCardBtns}>
+                            <Pressable
+                              style={styles.packViewBtn}
+                              onPress={() => {
+                                playSfx('click');
+                                setViewPack({ tier: grp.tier, index: i });
+                                setPackShown(48);
+                              }}
+                            >
+                              <Text style={styles.packViewText}>View skins</Text>
+                            </Pressable>
+                            <View style={styles.packBuyBtn}>
+                              <Text style={styles.packBuyText}>Coming soon</Text>
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            )
+          ) : null}
+
+          {/* C. NEON SERPENTS COLLECTION — the owner's catalog (893 skins).
+              Web cosmetics-shop.tsx:897-913: cyan uppercase label + category
+              select + "<n> skins" count. The web uses a <select> dropdown —
+              native reuses the app's horizontal chip row (same control the
+              gallery filters / Backgrounds filters use). Selecting a category
+              resets the paging window to 48 (web :903). */}
+          {showNeonTab ? (
+            <>
+              <View style={styles.neonHeaderRow}>
+                {/* Web text-cyan-300 `uppercase` class → NEON SERPENTS */}
+                <Text style={styles.neonLabel}>NEON SERPENTS</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.neonCatScroll}
+                  contentContainerStyle={styles.neonCatScrollContent}
+                >
+                  {neonCats.map((c) => (
+                    <Pressable
+                      key={c}
+                      style={[styles.filterChip, neonCat === c && styles.filterChipActive]}
+                      onPress={() => {
+                        playSfx('click');
+                        setNeonCat(c);
+                        setNeonShown(48);
+                      }}
+                    >
+                      <Text style={[styles.filterText, neonCat === c && styles.filterTextActive]}>
+                        {c}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                {/* Web :911 — "<n> skins" count */}
+                <Text style={styles.neonCount}>{neonFiltered.length} skins</Text>
+              </View>
+
+              {/* Paged cards — first 48, Load more appends 48 (web :914-922).
+                  NeonSkinCard lazily mounts its live preview and skips ALL
+                  draw work while off-screen (trackPreviewVisibility). */}
+              {neonFiltered.slice(0, neonShown).map((ns) => (
+                <NeonSkinCard
+                  key={ns.id}
+                  skin={ns}
+                  active={isNeonActive(ns)}
+                  busy={busyId === ns.id}
+                  cost={NEON_ECONOMY[ns.id]?.c ?? 0}
+                  owned={(NEON_ECONOMY[ns.id]?.c ?? 0) === 0 || (Array.isArray(player?.unlockedSkins) ? player.unlockedSkins : []).includes(ns.id)}
+                  onPress={() => void equipNeonSkin(ns)}
+                />
+              ))}
+
+              {/* Load more (web :923-930) — appends 48, label "(n left)" */}
+              {neonShown < neonFiltered.length ? (
+                <Pressable
+                  style={({ pressed }) => [styles.neonLoadMore, pressed && styles.pressed]}
+                  onPress={() => {
+                    playSfx('click');
+                    setNeonShown((n) => n + 48);
+                  }}
+                >
+                  <Text style={styles.neonLoadMoreText}>
+                    Load more ({neonFiltered.length - neonShown} left)
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
+          ) : null}
         </View>
       ) : shopView === 'backgrounds' ? (
         /* ────────────── ARENA BACKGROUNDS ────────────── */
@@ -2167,6 +2551,114 @@ function makeStyles() {
   },
   filterText: { color: light ? WEB.lInk : WEB.slate400, fontSize: 12, lineHeight: 16, fontWeight: '600' },
   filterTextActive: { color: light ? L.ink : '#FFFFFF' },
+
+  // Neon Serpents header (web :899-912): flex items-center gap-2 — cyan
+  // uppercase label + category control + count. The category chips reuse the
+  // gallery filterChip look (bg-slate-950 / active bg-slate-800).
+  neonHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 4 },
+  // Web :900 — text-[11px] font-bold uppercase tracking-wider text-cyan-300
+  // (rendered cyan-300 #67E8F9; the web light theme does not remap cyan).
+  neonLabel: {
+    color: '#67E8F9',
+    fontSize: 11,
+    lineHeight: 16.5,
+    fontWeight: '700',
+    letterSpacing: 0.55,
+  },
+  neonCatScroll: { flex: 1 },
+  neonCatScrollContent: { flexDirection: 'row', gap: 6, paddingRight: 8, alignItems: 'center' },
+  // Web :911 — text-[11px] text-slate-500 "<n> skins"
+  neonCount: {
+    color: light ? WEB.lInk2 : WEB.slate500,
+    fontSize: 11,
+    lineHeight: 16.5,
+    fontWeight: light ? '700' : '400',
+  },
+  // Web :923-930 load-more — col-span-full rounded-xl(14) border-slate-700
+  // bg-slate-900 py-2(8) text-xs(12) font-bold text-slate-200 (#E2E8F0).
+  neonLoadMore: {
+    alignSelf: 'stretch',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate700,
+    backgroundColor: light ? WEB.lWhite : WEB.slate900,
+    paddingVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  neonLoadMoreText: {
+    color: light ? WEB.lInk : WEB.slate200,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '700',
+  },
+
+  // ── Buy Pack (web cosmetics-shop.tsx:969-1075) ─────────────────────────────
+  packIntro: { color: light ? WEB.lInk : WEB.slate400, fontSize: 11, lineHeight: 16 },
+  packTierHeading: { color: light ? WEB.lInk : WEB.slate200, fontSize: 12, fontWeight: '700' },
+  packTierPrice: { color: '#34d399', fontWeight: '900' },
+  packCard: {
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate800,
+    backgroundColor: light ? WEB.lWhite : '#0b1220',
+    borderRadius: 16,
+    padding: 12,
+    gap: 2,
+  },
+  packCardTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  packCardName: { color: light ? WEB.lInk : '#ffffff', fontSize: 12, fontWeight: '900' },
+  packCardPrice: { color: '#34d399', fontSize: 11, fontWeight: '700' },
+  packCardMeta: { color: light ? WEB.lInk : WEB.slate400, fontSize: 11 },
+  packCardBtns: { flexDirection: 'row', gap: 6, marginTop: 10 },
+  packViewBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate700,
+    backgroundColor: light ? WEB.lWhite : WEB.slate900,
+    alignItems: 'center',
+  },
+  packViewText: { color: light ? WEB.lInk : WEB.slate200, fontSize: 11, fontWeight: '700' },
+  packBuyBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate800,
+    backgroundColor: 'rgba(15,23,42,0.6)',
+    alignItems: 'center',
+  },
+  packBuyText: { color: WEB.slate500, fontSize: 11, fontWeight: '700', textTransform: 'uppercase' },
+  packDetailHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  packBackBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate700,
+    backgroundColor: light ? WEB.lWhite : WEB.slate900,
+  },
+  packBackText: { color: light ? WEB.lInk : WEB.slate200, fontSize: 11, fontWeight: '700' },
+  packDetailTitle: { color: light ? WEB.lInk : '#ffffff', fontSize: 12, fontWeight: '900' },
+  packDetailMeta: { color: WEB.slate500, fontSize: 11 },
+  packGrid: { gap: 6 },
+  packSkinRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: light ? WEB.lAmberBc : WEB.slate800,
+    backgroundColor: light ? WEB.lWhite : '#0b1220',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  packSkinName: { color: light ? WEB.lInk : WEB.slate200, fontSize: 11, fontWeight: '600', flex: 1, marginRight: 8 },
+  packRarityChip: { fontSize: 9, fontWeight: '900', borderRadius: 8, paddingHorizontal: 5, overflow: 'hidden' },
+  packRarityRare: { color: '#7dd3fc', borderWidth: 1, borderColor: 'rgba(56,189,248,0.3)' },
+  packRarityEpic: { color: '#f0abfc', borderWidth: 1, borderColor: 'rgba(217,70,239,0.3)' },
+  packRarityLegendary: { color: '#fcd34d', borderWidth: 1, borderColor: 'rgba(245,158,11,0.3)' },
 
   // Background category pills (web: px-3 py-1 rounded-full text-xs; active
   // bg-teal-500 text-slate-950, inactive bg-slate-800/80 text-slate-400)

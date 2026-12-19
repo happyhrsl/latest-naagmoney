@@ -34,7 +34,9 @@ export interface CustomSkinData {
   glow: boolean;
 }
 
-// Runtime cache — snakeId → skin data (cleared on death/extract/disconnect)
+// Runtime cache — snakeId → skin data. Pruned (alive-ids sweep) on death /
+// match-end / every 200 snapshots; FULLY cleared only on disconnect /
+// SESSION_TAKEN_OVER / account-switch.
 const cache = new Map<string, CustomSkinData>();
 
 export function registerCustomSkinData(
@@ -91,9 +93,24 @@ export function hasCustomSkinData(snakeId: string): boolean {
   return cache.has(snakeId);
 }
 
-/** Clear the runtime cache (death/extract/disconnect/account-switch). */
+/** Clear the runtime cache (disconnect / SESSION_TAKEN_OVER / account-switch). */
 export function clearCustomSkinCache(): void {
   cache.clear();
+}
+
+/**
+ * Remove stale cache entries for snakes no longer in the snapshot (web parity:
+ * skin-registry.ts pruneCustomSkinCache). Called on death/match-end and every
+ * ~200 snapshots with the set of ALIVE snake ids — keeps alive remote players'
+ * skins (OP_MY_SKIN is join-time only, they never re-broadcast) while dropping
+ * dead/respawned ones. Deleting during Map iteration is safe in JS.
+ */
+export function pruneCustomSkinCache(aliveIds: Set<string>): void {
+  for (const key of cache.keys()) {
+    if (!aliveIds.has(key)) {
+      cache.delete(key);
+    }
+  }
 }
 
 export function removeCustomSkinData(snakeId: string): void {

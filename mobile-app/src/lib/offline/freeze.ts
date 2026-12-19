@@ -59,29 +59,35 @@ the old 2000 px freeze put ~98% of the map's bots to sleep and they could
 NEVER come back (frozen bots skip AI + movement entirely). 4500 px keeps the
 CPU guard (bots beyond 4500 of every player still freeze — that is the
 majority on a 12000 px map) while waking the 2000-4500 shell so bots can
-actually drift toward the player (population-ring pull in bot-ai).*/
-const BOT_FREEZE_MIN_DIST = 4500;
+actually drift toward the player (population-ring pull in bot-ai).
+
+PERF RESTORE (2026-12-11, live-site profiling): the "no freeze" experiment
+(BOT_FREEZE_MIN_DIST = Infinity + isFreezeDistSq() stubbed false) made ALL
+500 bots simulate every tick on the main thread — measured 50-130 ms
+long tasks EVERY tick window in offline mode on naagmoney.com, which is the
+reported "offline mode lags / snake slows down". The wake shell is kept
+GENEROUS so the world still feels alive where the player can see it:
+- 6000 px = bots fully simulated (AI, movement, eating, kills)
+  — beyond the worst-case visible radius at min camera zoom (0.15):
+    a 1920 px screen shows ~6400 px, so 6000 covers essentially the whole
+    visible ring; only truly off-screen bots sleep.
+- Frozen bots are static geometry — invisible to every player, so freezing
+  them cannot change anything a player sees.
+- Frozen bots OUTSIDE the pulsing boundary still die (callers apply the
+  cheap boundary check), so the population stays organic.
+*/
+const BOT_FREEZE_MIN_DIST = 6000;
 const BOT_FREEZE_MIN_DIST_SQ = BOT_FREEZE_MIN_DIST * BOT_FREEZE_MIN_DIST;
 
 /**
  * Compute the freeze distance² for the current player count.
- *
- * P0-GAMESERVER Part 2: ALWAYS returns the fixed 2000 px² threshold
- * (BOT_FREEZE_MIN_DIST_SQ = 4_000_000). With N players spread across a
- * large map, most bots are >2000 px from every player → frozen (static
- * world). The prior adaptive formula was polarity-inverted (grew the
- * radius with player count, freezing NOTHING at ≥2 players → CPU
- * explosion). Signature + params are preserved so callers (game-server
- * `index.ts:1724` passes mapArea + alivePlayerCount) don't need to change.
- *
- * Parameters mapArea and numPlayers are intentionally IGNORED — kept for
- * backward-compat with the existing call site.
+ * Fixed 6000 px per the live-site perf profile above.
  */
 export function computeFreezeDistSq(_mapArea: number, _numPlayers: number): number {
   return BOT_FREEZE_MIN_DIST_SQ;
 }
 
-/** Legacy constant — still used by offline engine which passes mapArea=π*R². */
+/** Freeze threshold (world px). */
 export const BOT_FREEZE_DIST = BOT_FREEZE_MIN_DIST;
 
 export interface FreezeAnchor {
@@ -197,5 +203,7 @@ export function nearestAnchor(
  * AUDIT FIX 2026-09-14: accepts dynamic freezeDistSq for adaptive scaling.
  */
 export function isFreezeDistSq(distSq: number, freezeDistSq?: number): boolean {
+  // Offline passes a view-based radius (single player); otherwise the
+  // multiplayer default applies.
   return distSq > (freezeDistSq ?? BOT_FREEZE_MIN_DIST_SQ);
 }

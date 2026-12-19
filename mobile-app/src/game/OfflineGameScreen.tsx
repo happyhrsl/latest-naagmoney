@@ -8,7 +8,10 @@
 // website's offline/practice mode, on-device.
 //
 // Web parity checklist (GameCanvas.tsx, offline branch):
-//   · fixed-step accumulator loop, max 6 ticks/frame, 100ms clamp
+//   · fixed-step accumulator loop, EMA-gated 2-3 ticks/frame cap + debt
+//     discard (web :596-653 SPIRAL GUARD + REAL-TIME SPEED), 100ms clamp
+//   · ALWAYS 500 bots (owner directive — the web's adaptive load governor is
+//     `null` in GameCanvas.tsx:315; the retired native perf-watchdog is gone)
 //   · bots filled in gradually by respawnDeadBots (8/tick) after spawn
 //   · camera interpolation on the player's smoothed heading
 //   · extraction: hold EXTRACT 3s steady (±0.12 rad, boost allowed) → cash + exit
@@ -43,11 +46,11 @@ import {
   seedInitialFood,
   type PlayerSkinOverride,
 } from '@/lib/offline/engine';
-import { removeBot, getBotData } from '@/lib/offline/bot-ai';
 import type { KillEvent } from '@/lib/offline/collision';
 import { createCamera, updateCameraInterpolated } from '@/lib/offline/camera';
 import type { Camera, GameState } from '@/lib/offline/types';
-import { FIXED_DT, resolveOfflineBotTarget, scaleBotMix, setSessionAutoBotCount } from '@/lib/offline/config';
+import { FIXED_DT, resolveOfflineBotTarget, scaleBotMix } from '@/lib/offline/config';
+import { OfflineLoadGovernor } from '@/lib/offline/offline-load-governor';
 // Extraction state machine — byte-identical port of the web's extraction.ts
 // (0.12 rad tolerance, 250ms reset debounce, angle-wrap, no boost gate).
 import { createExtractionState, updateExtractionProgress, type ExtractionState } from '@/lib/offline/extraction';
@@ -122,28 +125,11 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
   const pausedRef = useRef(false);
   const runningRef = useRef(true);
 
-  // ── PERF WATCHDOG (app offline lag fix, 2026-12-03) ──
-  // Hermes runs the 500-bot sim 3-8x slower than the browser JIT (the same
-  // engine holds 60fps on the website). When a device cannot hold ~50Hz the
-  // sim advances in 6-tick bursts — the owner's exact "laggy, fast, blurry"
-  // offline report. The watchdog measures the average gameTick cost while
-  // playing and, after sustained inability (>20ms per tick over a 4s window,
-  // ≥400 ticks), steps the bot population down by 100 (floor 200) through the
-  // 'venom:bot-count:auto' storage tier — live AND for the next match. A user
-  // 'venom:bot-count' override is never touched, capable devices never
-  // trigger it, and every step-down is logged.
-  const perfWatchRef = useRef({
-    tickUsTotal: 0,
-    ticksSampled: 0,
-    windowStart: 0,
-    appliedCount: -1, // resolved at match init (-1 = not yet resolved)
-  });
-  const botScaleSourceRef = useRef<'override' | 'device' | 'device-auto'>('device');
-  // PHASE-4: base target (500 unless user override) + the FULL mix snapshot
-  // for the auto-recover step-UP (scaleBotMix never scales up from a reduced
-  // mix — it must scale from the original).
-  const baseBotTargetRef = useRef(500);
-  const baseBotMixRef = useRef<GameState['arenaConfig']['botMix'] | null>(null);
+  // RETIRED PERF WATCHDOG (was: bots 500→200 step-down through the
+  // 'venom:bot-count:auto' session tier). Web directive (GameCanvas.tsx:312-315):
+  // "offline always runs the full 500 bots. The adaptive governor is kept in
+  // the codebase but switched off." The tick loop's EMA-driven catch-up cap
+  // + debt discard (below) is the web-sanctioned fix for slow devices.
 
   // Player input (same shape the web InputHandler produces). Hoisted — the
   // loop mutates it per frame with ZERO allocations (web parity: one shared
@@ -351,30 +337,32 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
     // ── Init game state (identical to web offline init) ──
     const gs = createInitialState(skinOverride, undefined, resolvedName, arenaId);
     gs.botsEnabled = true;
-    // PHASE-4: wipe the LEGACY persisted watchdog tier — the old watchdog
-    // wrote 'venom:bot-count:auto' forever, so one laggy match locked the
-    // arena to 200 bots on every future launch. The new watchdog is
-    // session-only (module memory) and auto-recovers to 500.
-    try { storage.removeItem('venom:bot-count:auto'); } catch { /* ignore */ }
-    // BOT-SCALE (web parity): resolve the population from the storage bridge
-    // (venom:bot-count), the session watchdog tier, or the full-500 default,
-    // then scale this session's botMix proportionally. respawnDeadBots
-    // derives its target from the mix sum.
+    // BOT-COUNT DIAGNOSTICS (web GameCanvas.tsx:301-308 parity): resolve the
+    // population — full 500 on every device ('device'), or a dev
+    // 'venom:bot-count' override (50-500) — and scale this session's botMix
+    // proportionally. respawnDeadBots derives its target from the mix sum.
+    // The retired perf-watchdog session tier is gone (always-500 directive);
+    // this one-time log keeps the resolved target visible in device logs.
     try {
       const { count, source } = resolveOfflineBotTarget();
-      botScaleSourceRef.current = source;
-      perfWatchRef.current.appliedCount = count;
-      baseBotTargetRef.current = source === 'override' ? count : 500;
-      baseBotMixRef.current = gs.arenaConfig.botMix;
       const base = gs.arenaConfig;
       const scaledMix = scaleBotMix(base.botMix, count);
       if (scaledMix !== base.botMix) {
         gs.arenaConfig = { ...base, botMix: scaledMix };
       }
+      console.log(`[offline] bot target: ${count} (${source})`);
     } catch {
       /* heuristic unavailable — keep full mix */
     }
     stateRef.current = gs;
+    // OFFLINE LOAD GOVERNOR (restored from web src/lib/snake/offline-load-governor):
+    // the app forced 500 bots on every device ("always-500" directive), which
+    // overloads phones — frames go long, the GPU context is lost and offline
+    // white-screens/crashes (a strong suspect for "offline mode not working").
+    // This adaptive safety net keeps the FULL population while the device has
+    // headroom and only trims the farthest-away bots under sustained overload,
+    // so capable devices are unaffected and weak ones stop crashing.
+    const governor = new OfflineLoadGovernor(gs.arenaConfig.botMix, { minBots: 150 });
     cameraRef.current = createCamera(0, 0);
     // Fresh extraction state machine per match (web GameCanvas parity)
     extractStateRef.current = createExtractionState();
@@ -412,6 +400,7 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
     let lastHudAt = 0;
     let lastBoardAt = 0; // ISSUE-5: time-based 1s leaderboard gate
     let lastPaintAt = -1; // ISSUE-5: 60fps paint cap
+    let tickCostEma = 3; // ms per sim tick (EMA) — drives the catch-up cap (web :462)
     const loop = () => {
       if (!runningRef.current) return;
       const state = stateRef.current;
@@ -421,17 +410,26 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
       }
       const now = nowMs();
 
-      // ── Fixed-step ticks (max 6 per frame — web parity) ──
+      // ── Fixed-step ticks (web GameCanvas.tsx:596-653 1:1 — SPIRAL GUARD +
+      //    REAL-TIME SPEED) ──
       if (lastTimeRef.current === 0) lastTimeRef.current = now;
       const elapsed = Math.min(now - lastTimeRef.current, 100);
       lastTimeRef.current = now;
       accumulatorRef.current += elapsed;
       const tickMs = FIXED_DT * 1000;
-      const maxAccum = tickMs * 6;
+      // SPIRAL GUARD (web :581-591): the old 6-tick budget turned one ~20ms
+      // maintenance spike into 6 stacked game ticks, which made the NEXT
+      // frame late too → accumulator stayed full → fps collapsed. At most 2
+      // ticks per frame — enough to catch up ordinary jitter at 30fps+.
+      // REAL-TIME SPEED (web :592-596): with a hard 2-tick cap any device
+      // under 30fps ran the game in slow motion — when a tick measures cheap
+      // (< 4ms EMA) allow 3 catch-up ticks (real-time down to 20fps); keep
+      // the strict 2-tick guard when ticks are expensive so a slow device
+      // can never spiral.
+      const maxTicks = tickCostEma < 4 ? 3 : 2;
+      const maxAccum = tickMs * maxTicks;
       if (accumulatorRef.current > maxAccum) accumulatorRef.current = maxAccum;
 
-      // PERF WATCHDOG: per-tick timing starts here — only frames that run
-      // ticks contribute (paused/short frames never pollute the average).
       let ticksThisFrame = 0;
       // ── Steering: router composite angle (web updateAngle order —
       //    keyboard > touch/lastTouchAngle or joystick > mouse hover) ──
@@ -465,21 +463,11 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
         setExtractPressed(ePressed);
       }
 
-      // PHASE-2 FREEZE FIX: per-frame wall-clock budget. The old loop ran up
-      // to 6 ticks per frame with NO budget — when a tick costs 25-50ms (the
-      // watchdog's own premise: Hermes runs the sim 3-8× slower), a frame
-      // stacked 150-300ms of ticks + render = the 4-5s freeze feel. Now the
-      // loop stops ticking once the frame is over budget and the leftover
-      // accumulator is clamped (the loop below already caps it) — slow-motion
-      // instead of multi-second stalls.
-      const frameStartMs = nowMs();
-      const FRAME_TICK_BUDGET_MS = 12;
-      while (!pausedRef.current && accumulatorRef.current >= tickMs && ticksThisFrame < 6) {
-        if (ticksThisFrame > 0 && nowMs() - frameStartMs > FRAME_TICK_BUDGET_MS) break;
-        const tickT0 = nowMs();
+      // Measure the FULL tick loop (AI + movement + food + collisions) —
+      // web _vnmSimT0 parity; feeds the per-tick cost EMA after the loop.
+      const simT0Ms = nowMs();
+      while (!pausedRef.current && accumulatorRef.current >= tickMs && ticksThisFrame < maxTicks) {
         const killEvents: KillEvent[] = gameTick(state, inputState, FIXED_DT);
-        perfWatchRef.current.tickUsTotal += (nowMs() - tickT0) * 1000;
-        perfWatchRef.current.ticksSampled++;
         accumulatorRef.current -= tickMs;
         ticksThisFrame++;
 
@@ -532,6 +520,22 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
             router.resetHolds();
           }
         }
+      }
+      // SPIRAL GUARD second half (web :649-653): a saturated tick cap means
+      // the device cannot keep up — DISCARD the remaining catch-up debt
+      // instead of carrying it into the next frame (carrying it forces
+      // maxTicks again next frame, which is exactly the 6-tick death spiral).
+      // A few ms of harmless slow-motion beats a cascade.
+      if (ticksThisFrame === maxTicks) accumulatorRef.current = 0;
+      // REAL-TIME SPEED (web :656): per-tick cost EMA over the WHOLE tick
+      // loop — smoothing factor 0.1, web-exact. Drives the 3-vs-2 tick cap.
+      if (ticksThisFrame > 0) {
+        const frameSimMs = nowMs() - simT0Ms;
+        tickCostEma += (frameSimMs / ticksThisFrame - tickCostEma) * 0.1;
+        // Feed the load governor; it rescales the bot target over a 3s window
+        // and only acts when it changes (returns non-null), so overhead is nil.
+        const newTarget = governor.record(now, frameSimMs, ticksThisFrame, maxTicks);
+        if (newTarget !== null) governor.apply(state);
       }
 
       // Death banner → modal after 5s (web parity)
@@ -587,56 +591,6 @@ export function OfflineGameScreen({ arenaId, onExit }: OfflineGameScreenProps) {
       setBoostActive(
         !pausedRef.current && !!boostPlayer?.alive && boostPlayer.boosting === true,
       );
-
-      // ── PERF WATCHDOG (PHASE-4): evaluate every 4s of play — SESSION-ONLY ──
-      // Step DOWN by 100 when the device provably cannot hold ~50Hz; step UP
-      // by 100 toward the base target (500) when frame times are comfortably
-      // fast again. NEVER persisted: the tier lives in module memory for this
-      // session only and the storage key is wiped at match start.
-      if (
-        !pausedRef.current &&
-        perfWatchRef.current.ticksSampled >= 400 &&
-        botScaleSourceRef.current !== 'override'
-      ) {
-        const w = perfWatchRef.current;
-        const avgTickMs = w.tickUsTotal / w.ticksSampled / 1000;
-        if (w.windowStart === 0) w.windowStart = now;
-        if (now - w.windowStart >= 4000) {
-          const baseTarget = baseBotTargetRef.current;
-          if (avgTickMs > 20 && w.appliedCount > 200) {
-            const newCount = Math.max(200, w.appliedCount - 100);
-            const removed = applyBotPopulation(state, newCount, w.appliedCount);
-            w.appliedCount = newCount;
-            setSessionAutoBotCount(newCount);
-            botScaleSourceRef.current = 'device-auto';
-            console.log(
-              `[perf-watchdog] avgTick=${avgTickMs.toFixed(1)}ms — bots ${w.appliedCount + removed} → ${newCount} (session-only, auto-recovers)`,
-            );
-          } else if (avgTickMs < 12 && w.appliedCount < baseTarget && baseBotMixRef.current) {
-            // PHASE-4 auto-recover: frame times comfortably fast — grow back
-            // toward 500 in +100 steps. scaleBotMix from the ORIGINAL full mix
-            // (it never scales up from a reduced mix); the respawn machinery
-            // (respawnDeadBots, 6ms/tick budget) fills the deficit gradually.
-            const newCount = Math.min(baseTarget, w.appliedCount + 100);
-            const base = state.arenaConfig;
-            const grownMix = scaleBotMix(baseBotMixRef.current, newCount);
-            if (grownMix !== base.botMix) state.arenaConfig = { ...base, botMix: grownMix };
-            w.appliedCount = newCount;
-            if (newCount >= baseTarget) {
-              setSessionAutoBotCount(null);
-              botScaleSourceRef.current = 'device';
-              console.log(`[perf-watchdog] avgTick=${avgTickMs.toFixed(1)}ms — recovered to ${newCount} bots (full population)`);
-            } else {
-              setSessionAutoBotCount(newCount);
-              botScaleSourceRef.current = 'device-auto';
-              console.log(`[perf-watchdog] avgTick=${avgTickMs.toFixed(1)}ms — recovering: bots → ${newCount}`);
-            }
-          }
-          w.tickUsTotal = 0;
-          w.ticksSampled = 0;
-          w.windowStart = now;
-        }
-      }
 
       // ── Camera interpolation (alpha = accumulator fraction) ──
       const alpha = Math.max(0, Math.min(accumulatorRef.current / tickMs, 1));
@@ -1190,46 +1144,12 @@ const JoystickSide = React.forwardRef<JoystickHandle, {
   );
 });
 
-/** PERF WATCHDOG live step-down: shrink the arena to `target` bots by
- *  deleting the SURPLUS of non-ranked, farthest-from-player bots (ranked
- *  leaderboard giants and near-field bots stay). Also shrinks arenaConfig
- *  botMix so respawnDeadBots refills to the NEW target only. Returns the
- *  number of bots actually removed. */
-function applyBotPopulation(state: GameState, target: number, currentTarget: number): number {
-  const alive: { id: string; dSq: number; ranked: boolean }[] = [];
-  const px = state.player?.path.headX ?? 0;
-  const py = state.player?.path.headY ?? 0;
-  for (const [id, s] of state.snakes) {
-    if (!s.isBot || !s.alive) continue;
-    const ranked = getBotData(id)?.type === 'ranked';
-    const dx = s.path.headX - px;
-    const dy = s.path.headY - py;
-    alive.push({ id, dSq: dx * dx + dy * dy, ranked });
-  }
-  const aliveBots = alive.length;
-  if (aliveBots <= target) {
-    // Population already at/below target (bots died recently) — just shrink
-    // the mix so respawn fills to the new target only.
-    const base = state.arenaConfig;
-    const scaledMix = scaleBotMix(base.botMix, target);
-    if (scaledMix !== base.botMix) state.arenaConfig = { ...base, botMix: scaledMix };
-    return 0;
-  }
-  const removable = alive.filter((b) => !b.ranked).sort((a, b) => b.dSq - a.dSq);
-  let toRemove = aliveBots - target;
-  for (const b of removable) {
-    if (toRemove <= 0) break;
-    removeBot(b.id);
-    state.snakes.delete(b.id);
-    toRemove--;
-  }
-  const base = state.arenaConfig;
-  const scaledMix = scaleBotMix(base.botMix, target);
-  if (scaledMix !== base.botMix) state.arenaConfig = { ...base, botMix: scaledMix };
-  return currentTarget - target;
-}
-
 // ─── Styles ──────────────────────────────────────────────────────────────────
+
+/** RETIRED with the perf-watchdog (always-500 directive): applyBotPopulation
+ *  — the live bot population is no longer trimmed mid-match. Bots fill to
+ *  the resolved target (500, or a dev 'venom:bot-count' override) via
+ *  respawnDeadBots inside the engine. */
 
 // Web renderer.ts:184-229 drawEliminatedBanner — identical to the online
 // GameScreen banner (offline web uses the same canvas function).

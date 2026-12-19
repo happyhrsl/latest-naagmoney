@@ -3,11 +3,22 @@
 // ============================================================================
 // Reconstructs dense body trails from 20Hz head-only snapshots:
 //  • per-snake head history (600 entries @20Hz)
-//  • incremental path prepend at render rate (2px/frame toward target)
+//  • JITTER BUFFER (web 474213f, "online mode lags a lot"): a server-time
+//    playout clock — the fastest-seen tick→local arrival offset drives
+//    renderTick(), played D ms behind it (D adapts to the measured lateness
+//    spread, 30-250ms); buildSnakeAdapter picks the two HISTORY snapshots
+//    that bracket the playout tick and blends between them
+//  • SMOOTH-TURN curved head interpolation (Hermite with inscribed-circle
+//    tangents, bounded overshoot, phase handover on arrival) + sub-step path
+//    advance (≤8 × DENSE_STEP per frame, coil tightening, arc tail trim via
+//    ./path-arc)
+//  • explicit server death-list consumption (same-frame corpse removal,
+//    ACCUMULATE protocol — the manager clears snap.deadIds after applying)
+//    + 600ms vanish grace for absent-WITHOUT-death-entry snakes
 //  • Catmull-Rom rebuild on first sight (seeded by server spine — T49)
-//  • playout clock (EMA-smoothed snapshot interval, bounded overshoot)
-//  • dead reckoning with gentle caps (150ms / 15px)
-//  • self-lead exponential smoothing (NET-4)
+//  • the SELF snake renders from the same snapshot-interpolation path as
+//    every other snake — the web DELETED own-snake prediction
+//    (own-snake-predict.ts removed in 474213f; no client-side stepping).
 // Render-side per-snake state (smoothed segments/offsets, pupils, particles)
 // is owned by snake-render-core and pruned via clearSnakeRenderState —
 // the web's clearSmoothedSegs call pattern (render-snake-atlas.tsx:130-139).
@@ -16,15 +27,16 @@ import { PathBuffer } from './pool';
 import type { Snake, FoodOrb, SkinRarity, ArenaConfigLike } from './types';
 import type { RemoteFood, GameSnapshot } from './protocol';
 import {
-  SEGMENT_SPACING,
+  SEGMENT_SPACING_ONLINE,
   BASE_SPEED,
-  BOOST_SPEED,
   FOOD_COLORS,
   FOOD_GLOW_COLORS,
   lerpAngle,
   SPAWN_PROTECTION_MS,
+  computeVisualBodyPx,
 } from './config';
-import { SelfPredictor } from './self-predictor';
+import { trimPathByArc, tightenPathCoils } from './path-arc';
+import type { FoodOrbWithOrigin } from './online-food-predict';
 import { nowMs } from './protocol';
 // Render-side per-snake state (smoothed segs/offsets, pupil lerp, echo angle,
 // particle pools) lives in the shared Skia pipeline — clean it up exactly
@@ -92,9 +104,6 @@ interface TrackedSnake {
   spineMissing: boolean;
   lastSpineReqAt: number;
   spineReqCount: number;
-  // RETIRED (self-prediction): the old EMA turn-rate field drove the PHASE-4
-  // angle lead. Kept as a field for structure stability; no longer updated.
-  turnRate: number;
   // SMOOTH-TURN (2026-11-29): phase (u) of the CURRENT interpolation segment
   // plus the last RENDERED head position/angle. updateSnapshot() projects the
   // rendered position onto the new snapshot chord to derive the new segment's
@@ -105,6 +114,10 @@ interface TrackedSnake {
   lastBlendX: number;
   lastBlendY: number;
   lastBlendAngle: number;
+  // Sub-step path advance: countdown of advanced steps until the next
+  // trimPathByArc call (web:1020-1027 — the arc walk is O(path length), so it
+  // runs every ~12 advanced steps, not every frame).
+  _trimCountdown: number;
   // PHANTOM-DEATH FIX (RC1 defense-in-depth): nowMs() deadline until which a
   // snake missing from snapshots is HELD (frozen) instead of deleted.
   // 0 = not fading. See VANISH_GRACE_MS below.
@@ -122,14 +135,18 @@ const MAX_HISTORY = 600;
 let warnedMissingSi = false;
 const SNAPSHOT_INTERVAL_MS = 50;
 const DENSE_STEP = BASE_SPEED;
+// FIX O4 + jitter tuning (web): dead-reckoning caps — kept as documented
+// tuning history; the live extrapolation uses the decay/hold scheme in
+// buildSnakeAdapter (extrapolate-then-decay, no blind forward guessing).
 const MAX_EXTRAP_MS = 150;
 const MAX_EXTRAP_PX = 15;
-// SELF-PREDICTION (app port of web 473acd38): the old self-compensation stack
-// (SELF_LEAD_MS position lead, MAX_SELF_ANGLE_LEAD_RAD angle lead,
-// LEAD_SMOOTH_MS / TURN_RATE_EMA chasers, the render-core lean) is RETIRED —
-// retroactive offsets on top of the 90-220ms delayed snapshot pipeline could
-// never restore responsiveness. The self snake renders from SelfPredictor.
+// FIX (jitter, web): EXTRAP_DECAY_MS — slower decay of the extrapolation
+// offset when a fresh snapshot arrives = smoother transition (less snap-back
+// vibration).
 const EXTRAP_DECAY_MS = 150;
+// FIX (jitter, web): ALPHA_OVERSHOOT — when a snapshot is late, alpha may
+// overshoot 1.0 (extrapolate along the last snapshot step) up to 1.1 instead
+// of hard-freezing at the clamp (start-stop / braking stutter).
 const ALPHA_OVERSHOOT = 1.1;
 // SMOOTH-TURN (2026-11-29): bounded overshoot for the per-frame HEAD blend
 // parameter u (buildSnakeAdapter). The old head blend used a HARD clamp at
@@ -162,22 +179,46 @@ const VANISH_GRACE_MS = 600;
 
 export class RemoteSnakeManager {
   private snakes = new Map<string, TrackedSnake>();
+  // PERF FIX (2026-12-09, 500-bot lag): reusable Set for updateSnapshot's
+  // seen-id tracking — avoids a 500-entry Set allocation + GC every frame.
+  private seen = new Set<string>();
   private playerSnakeId: string | null = null;
-  // SELF-PREDICTION (app port of web 473acd38): client-side 60Hz prediction
-  // of the own snake — the definitive online-turn fix. Seeded from the first
-  // self snapshot; reconciled with every new server anchor; stepped each
-  // frame from useGameLoop via stepSelf().
-  private selfPredictor = new SelfPredictor();
-  // nowMs() of the last snapshot that contained the self entry — stepSelf()
-  // freezes the prediction while the self snake is absent (death/despawn).
-  private selfSeenAtMs = 0;
+  // FIX MULTI-1: authoritative self identity from the server's JOINED message.
+  // The isPlayer flag is NOT a self marker — the server sets it on EVERY real
+  // player, so with 2+ humans in view the old flag-based selection hijacked
+  // the OTHER player's snake (cross-client control corruption). "Me" is now
+  // selected ONLY by exact snake-id match against this value.
   private selfSnakeId: string | null = null;
   private lastProcessedTick = 0;
   private mapHalf: number;
 
+  // FIX NET-2: playout clock. The old alpha was elapsed / 50ms (hardcoded) —
+  // whenever a snapshot arrived late the render froze at the clamp, then
+  // caught up early (rubber-band); when it arrived early the render jumped
+  // forward. An EMA of the real arrival gaps drives the alpha divisor, so a
+  // consistently slower/faster stream is tracked within ~7 snapshots.
   private playIv = SNAPSHOT_INTERVAL_MS;
+  /** Snake ids reported dead in the last 3 s (diagnostics). */
+  recentDeaths = new Map<string, number>();
+  // JITTER BUFFER (web 474213f): the fastest-seen tick→local arrival sample
+  // is the clock offset; the baseline creeps up slowly for drift/route
+  // changes, and the delay D tracks the measured lateness spread.
+  private _clockInit = false;
+  private _clockOffset = 0;
+  private _latePeak = 0;
+  private _playoutDelay = 60;
+  /** Current server tick being DRAWN (fractional), behind the newest by the playout delay. */
+  private renderTick(nowMsV: number): number {
+    return (nowMsV - this._clockOffset - this._playoutDelay) / SNAPSHOT_INTERVAL_MS;
+  }
+  /** Playout delay currently applied (ms) — exposed for diagnostics. */
+  getPlayoutDelayMs(): number { return this._playoutDelay; }
   private lastArrivalAt = 0;
 
+  // ── Tier-2: zero-allocation per-frame reuse ──
+  // buildGameState() reuses a snake Map, a cached adapter object per snake id,
+  // and a pooled FoodOrb array — consumers use the results within the frame
+  // only (renderers never retain across frames).
   private _adapterCache = new Map<string, Snake>();
   private _snakeMap = new Map<string, Snake>();
   private _foodPool: FoodOrb[] = [];
@@ -217,20 +258,49 @@ export class RemoteSnakeManager {
 
     const now = nowMs();
 
-    // Playout clock: EMA of the real arrival gap (clamped to ignore outliers)
+    // FIX NET-2: track the real snapshot arrival gap (clamped to ignore
+    // pathological outliers — a single 500ms WiFi hiccup must not drag the
+    // playout clock; the overshoot bound covers transient lateness).
     if (this.lastArrivalAt > 0) {
       const gap = Math.min(
         Math.max(now - this.lastArrivalAt, SNAPSHOT_INTERVAL_MS * 0.5),
         SNAPSHOT_INTERVAL_MS * 3,
       );
+      // FIX (jitter): EMA factor reduced from 0.15→0.08 — a faster EMA let the
+      // interval estimate oscillate when snapshots arrived at irregular gaps
+      // (30ms, 70ms, 30ms...), making the interpolation alpha wrong → jitter.
+      // 0.08 is slower = more stable interval = smoother alpha.
       this.playIv += (gap - this.playIv) * 0.08;
     }
     this.lastArrivalAt = now;
 
-    const seen = new Set<string>();
+    // JITTER BUFFER (2026-12-14, web 474213f, owner: "online mode lags a lot"):
+    // measured with 80 ms network jitter, the arrival-synchronised playout
+    // stalled on 7% of frames and jumped on 13% (snapshots arrive in bursts on
+    // real mobile/long-distance links). Snakes are now drawn at a steady
+    // SERVER-TIME clock: tick → local time via the fastest-seen arrival
+    // (offset), played D ms behind it, where D adapts to the measured
+    // lateness spread (≈30 ms on a steady link, up to 200 ms on a bad one).
+    {
+      const sample = now - snap.tick * SNAPSHOT_INTERVAL_MS;
+      if (!this._clockInit || sample < this._clockOffset) {
+        this._clockOffset = sample;
+        this._clockInit = true;
+      } else {
+        // let the baseline creep up slowly (clock drift / route change)
+        this._clockOffset += (sample - this._clockOffset) * 0.002;
+      }
+      const lateness = sample - this._clockOffset;
+      this._latePeak = Math.max(lateness, this._latePeak * 0.997);
+      this._playoutDelay = Math.min(250, Math.max(30, this._latePeak + 25));
+    }
+
+    // PERF FIX (2026-12-09, 500-bot lag): reuse the class-level Set instead of
+    // allocating a 500-entry Set every frame (20x/sec) — eliminates GC jank.
+    this.seen.clear();
 
     for (const rs of snap.snakes) {
-      seen.add(rs.id);
+      this.seen.add(rs.id);
       let tracked = this.snakes.get(rs.id);
 
       if (!tracked) {
@@ -288,14 +358,17 @@ export class RemoteSnakeManager {
           spineMissing: false,
           lastSpineReqAt: -100000, // IMMEDIATE first request (nowMs() starts at 0)
           spineReqCount: 0,
-          turnRate: 0,
           segU0: 0,
           lastBlendX: rs.hx,
           lastBlendY: rs.hy,
           lastBlendAngle: rs.angle,
+          _trimCountdown: 0,
           fadingUntil: 0,
         };
         this.snakes.set(rs.id, tracked);
+        // FIX MULTI-1: claim selfhood ONLY by exact id match. rs.ip is true
+        // for every real player — the old `if (rs.ip)` here made this client
+        // adopt the other real player's snake the moment it entered view.
         if (rs.id === this.selfSnakeId) this.playerSnakeId = rs.id;
       } else {
         // ── SMOOTH-TURN (2026-11-29): segment phase handover ───────────────
@@ -340,11 +413,17 @@ export class RemoteSnakeManager {
             tracked.history[0].y - tracked.history[1].y,
           );
           const chordNew = Math.sqrt(chordNewSq);
-          tracked.segU0 = Math.max(-0.5, Math.min(0.5, 0.5 * ((uReached - 1) * chordOld) / chordNew));
+          // Handover factor 0.65 (web:416): the phase only carries 65% of the
+          // projection correction — the residual damps out over the next
+          // snapshots and the head never accelerates past server truth.
+          tracked.segU0 = Math.max(-0.5, Math.min(0.5, 0.65 * ((uReached - 1) * chordOld) / chordNew));
         } else {
           tracked.segU0 = 0;
         }
         tracked.lastSnapTime = now;
+        // FIX O4: capture the currently-applied extrapolation so it DECAYS on
+        // the fresh snapshot instead of snapping back (continuity), and update
+        // velocity from the last two snapshot heads (px per ms).
         tracked.decayFromX = tracked.extrapX;
         tracked.decayFromY = tracked.extrapY;
         tracked.decayStart = now;
@@ -352,12 +431,12 @@ export class RemoteSnakeManager {
           const dtMs = Math.max(1, (snap.tick - tracked.history[0].tick) * SNAPSHOT_INTERVAL_MS);
           tracked.velX = (rs.hx - tracked.history[0].x) / dtMs;
           tracked.velY = (rs.hy - tracked.history[0].y) / dtMs;
-          // RETIRED (self-prediction): the turn-rate EMA fed the PHASE-4 self
-          // angle lead, which is gone. The predictor derives heading from the
-          // live-input local simulation instead.
         }
 
-        // Turn-jitter: direction changed >72° → snap extrapolation to 0
+        // FIX (turn-jitter): if the bot's direction changed significantly
+        // between snapshots (>72°), snap the old extrapolation to 0 instead of
+        // decaying — the decay caused a "swing" from the old direction to the
+        // new position during turns, repeating every 50ms → visible vibration.
         const oldMag = tracked.extrapX * tracked.extrapX + tracked.extrapY * tracked.extrapY;
         if (oldMag > 1) {
           const oldLen = Math.sqrt(oldMag);
@@ -376,6 +455,7 @@ export class RemoteSnakeManager {
           }
         }
 
+        // Update metadata
         tracked.bodyLen = rs.bl;
         tracked.bodyRadius = rs.br;
         tracked.score = rs.score;
@@ -399,24 +479,17 @@ export class RemoteSnakeManager {
         }
       }
 
+      // Push new head position to history (only once per tick)
       tracked.history.unshift({ x: rs.hx, y: rs.hy, angle: rs.angle, tick: snap.tick });
       if (tracked.history.length > MAX_HISTORY) {
         tracked.history.length = MAX_HISTORY;
       }
 
+      // FIX (bot jitter): INCREMENTAL path update — on the first snapshot do a
+      // full rebuild (Catmull-Rom / spine seed); afterwards just store the
+      // target head and let buildSnakeAdapter advance the path per render
+      // frame (body shape changes at display rate, not 20Hz).
       this.updatePathHead(tracked, rs.hx, rs.hy);
-
-      // ── SELF-PREDICTION (app port of web 473acd38) ── Feed the server
-      // anchor into the own snake's local 60Hz predictor. The predictor, not
-      // this snapshot-interpolation path, now renders the self snake.
-      if (rs.id === this.selfSnakeId) {
-        this.selfSeenAtMs = now;
-        this.playerSnakeId = rs.id;
-        this.selfPredictor.onServerAnchor(
-          rs.hx, rs.hy, rs.angle, rs.bl, rs.br, rs.score,
-          rs.sp && rs.sp.length >= 4 ? rs.sp : null,
-        );
-      }
     }
 
     // Remove snakes not in snapshot — with a 600ms VANISH GRACE (RC1).
@@ -425,7 +498,7 @@ export class RemoteSnakeManager {
     // real hitbox can only move AWAY from a frozen drawing), then removed if
     // it stays missing. A snake that reappears clears its fade timer.
     for (const [id, t] of this.snakes) {
-      if (seen.has(id)) {
+      if (this.seen.has(id)) {
         t.fadingUntil = 0;
         continue;
       }
@@ -436,28 +509,43 @@ export class RemoteSnakeManager {
       if (now >= t.fadingUntil) {
         clearSmoothedSegs(id);
         this.snakes.delete(id);
+        // FIX E1: prune the adapter cache too — bot ids are RECYCLED (H9),
+        // and a stale cached adapter still references the dead snake's
+        // frozen PathBuffer, so a reused id would render a frozen body.
         this._adapterCache.delete(id);
       }
     }
 
     // ISSUE-3 (owner 2026-12-05: "death converts to food with ~1s delay"):
     // the server now appends an explicit death list to every snapshot
-    // (header flag 0x08, parsed in protocol.ts). A dead snake is deleted
-    // HERE — the same frame its corpse food arrives — instead of sitting
-    // out the 600ms grace frozen at full opacity, drawn OVER the corpse
-    // food (that overlay was the perceived ~1s conversion). The grace
-    // above still covers absent-WITHOUT-death-entry snakes (packet-loss
-    // safety); a real death never waits for it.
+    // (header flag 0x08, parsed + ACCUMULATED in protocol.ts). A dead snake
+    // is deleted HERE — the same frame its corpse food arrives — instead of
+    // sitting out the 600ms grace frozen at full opacity, drawn OVER the
+    // corpse food (that overlay was the perceived ~1s conversion). The
+    // grace above still covers absent-WITHOUT-death-entry snakes (the
+    // packet-loss safety it was built for); a real death never waits for it.
     if (snap.deadIds && snap.deadIds.length > 0) {
+      for (const deadId of snap.deadIds) this.recentDeaths.set(deadId, now);
+      // 3 s diagnostic retention.
+      for (const [d, at] of this.recentDeaths) if (now - at > 3000) this.recentDeaths.delete(d);
       for (const deadId of snap.deadIds) {
         const t = this.snakes.get(deadId);
         if (!t) continue; // already gone (or never visible here)
+        // Respawn-reuse guard (web:538-540): a death from an EARLIER
+        // (coalesced) snapshot whose id is already back in THIS snapshot =
+        // a respawn reusing the id — keep it (never delete a snake the same
+        // frame it respawns under a recycled id).
+        if (this.seen.has(deadId) && t.lastSnapTime === now) continue;
         clearSmoothedSegs(deadId);
         this.snakes.delete(deadId);
-        // recycled ids must never inherit a stale cached adapter from the
-        // corpse they replaced (FIX E1 parity)
+        // FIX E1 (same reason as above): recycled ids must never inherit a
+        // stale cached adapter from the corpse they replaced.
         this._adapterCache.delete(deadId);
       }
+      // Consumed — protocol.ts ACCUMULATES dead ids across parses until the
+      // manager clears the list here (web:547). Without this the same corpse
+      // would be re-deleted on the next snapshot parse.
+      snap.deadIds.length = 0;
     }
 
     // INVISIBLE-TAIL FIX (root cause B): queue spine re-requests for
@@ -467,7 +555,7 @@ export class RemoteSnakeManager {
     // is rare and self-heals). Requests ride the NEXT consumeSpineRequests()
     // call from GameScreen's frame loop.
     for (const [id, t] of this.snakes) {
-      if (!seen.has(id) || !t.spineMissing || t.spineReqCount >= 5) continue;
+      if (!this.seen.has(id) || !t.spineMissing || t.spineReqCount >= 5) continue;
       if (now - t.lastSpineReqAt < 2000) continue;
       t.lastSpineReqAt = now;
       t.spineReqCount++;
@@ -502,7 +590,11 @@ export class RemoteSnakeManager {
     const history = tracked.history;
     if (history.length === 0) return;
 
-    const visualLen = tracked.bodyLen * SEGMENT_SPACING;
+    // Web parity (web:609): the visual length follows the Neon Serpents
+    // score formula, NOT bodyLen × spacing (bodyLen counts server segments;
+    // their real spacing grows with body radius, so bodyLen × spacing
+    // underestimates the drawn body for every grown snake).
+    const visualLen = computeVisualBodyPx(tracked.score);
     const pxPerEntry = BASE_SPEED * 3;
     const neededEntries = Math.ceil(visualLen / pxPerEntry) + 5;
     const entries = history.slice(0, Math.min(neededEntries, history.length));
@@ -562,6 +654,7 @@ export class RemoteSnakeManager {
 
       if (dist < 0.01) continue;
 
+      // FIX BOT-TURN-JITTER: align initial Catmull-Rom tangent with actual head angle
       const p1Angle =
         typeof p1.angle === 'number' && Number.isFinite(p1.angle) ? p1.angle : 0;
       const p0 =
@@ -582,6 +675,7 @@ export class RemoteSnakeManager {
         const t = s / numSteps;
         const t2 = t * t;
         const t3 = t2 * t;
+        // Uniform Catmull-Rom basis (tangent continuity across segments)
         tracked.path.appendTail(
           0.5 *
             (2 * p1.x +
@@ -597,6 +691,8 @@ export class RemoteSnakeManager {
       }
     }
 
+    // Compute exact arc distance along spline between latest snapshot (head)
+    // and previous snapshot
     let snapDist = 0;
     let prevX = tracked.path.getX(0);
     let prevY = tracked.path.getY(0);
@@ -609,6 +705,9 @@ export class RemoteSnakeManager {
     }
     tracked.snapDist = snapDist;
 
+    // Extend trail if path is shorter than visual body length
+    // T49 P0-B: the fabricated extension is capped to the same 120px grace —
+    // a temporarily short body is always better than a phantom one.
     const currentPathLen = (tracked.path.length - 1) * DENSE_STEP;
     if (currentPathLen < visualLen && entries.length >= 2) {
       const lastEntry = entries[entries.length - 1];
@@ -647,7 +746,7 @@ export class RemoteSnakeManager {
   }
 
   private seedPathFromSpine(tracked: TrackedSnake, spine: number[]): void {
-    const visualLen = tracked.bodyLen * SEGMENT_SPACING;
+    const visualLen = tracked.bodyLen * SEGMENT_SPACING_ONLINE;
     const estPoints = Math.ceil(visualLen / DENSE_STEP) + 16;
     if (
       !tracked.path.data ||
@@ -683,7 +782,7 @@ export class RemoteSnakeManager {
     }
   }
 
-  /** Dead-reckoning caps for late snapshots (kept for future use by renderer). */
+  /** Documented web tuning caps (kept for reference — see MAX_EXTRAP_* above). */
   static readonly DEAD_RECKONING = { MAX_EXTRAP_MS, MAX_EXTRAP_PX };
 
   /** Time-based interpolation alpha for the player snake (playout clock). */
@@ -693,66 +792,15 @@ export class RemoteSnakeManager {
     return Math.min(ALPHA_OVERSHOOT, Math.max(0, elapsed / this.playIv));
   }
 
-  /** Build (or refresh) the renderer adapter for a remote snake. */
+  /** Build (or refresh) the renderer adapter for a remote snake.
+   *  Tier-2: adapters are CACHED per snake id and mutated in place. The SELF
+   *  snake goes through the exact same snapshot-interpolation path as every
+   *  other snake (web deleted own-snake prediction in 474213f). */
   buildSnakeAdapter(id: string): Snake | null {
-    // ── SELF-PREDICTION branch (app port of web 473acd38, definitive
-    // online-turn fix) ── The own snake renders from the local 60Hz predictor
-    // (live input applied instantly — offline-identical), NOT from snapshot
-    // interpolation. The old self compensators (position lead, angle lead,
-    // Hermite blending, playout clock) are retired for this branch.
-    if (id === this.playerSnakeId && this.selfPredictor.ready) {
-      const p = this.selfPredictor;
-      const t = this.snakes.get(id);
-      let a = this._adapterCache.get(id);
-      if (!a) {
-        a = {
-          id, name: t?.name ?? 'Player', path: p.trail, angle: p.angle, prevAngle: p.angle,
-          renderPrevAngle: p.angle, speed: BASE_SPEED, score: t?.score ?? 0, carriedChips: t?.carriedChips ?? 0,
-          boosting: p.boosting, alive: true, isBot: t?.isBot ?? false, isPlayer: true,
-          spawnTime: t?.spawnTime ?? 0, color: t?.color ?? '#22c55e', headColor: t?.headColor ?? '#22c55e',
-          lastBoostDrop: 0, targetAngle: p.lastInputAngle,
-          bodyRadius: p.bodyRadius, cachedBodyLength: p.bodyLen,
-          cachedBodyScore: t?.score ?? 0, cachedVisualTailIdx: 0,
-          prevHeadX: p.x, prevHeadY: p.y,
-          smoothBrakeFactor: 1.0, skinId: t?.skinId ?? 'skin-default', rarity: (t?.rarity ?? 'common') as SkinRarity,
-        };
-        this._adapterCache.set(id, a);
-      }
-      a.name = t?.name ?? a.name;
-      // The predictor may REPLACE its PathBuffer on capacity growth (reset) —
-      // re-read the reference every frame.
-      a.path = p.trail;
-      a.angle = p.angle;
-      a.prevAngle = p.angle;
-      a.renderPrevAngle = p.angle;
-      // prevHead == head → renderer interp offset 0, camera locks onto the
-      // predicted head (offline-identical follow).
-      a.prevHeadX = p.x;
-      a.prevHeadY = p.y;
-      a.extrapX = 0;
-      a.extrapY = 0;
-      a.speed = p.boosting ? BOOST_SPEED : BASE_SPEED;
-      a.boosting = p.boosting;
-      a.score = t?.score ?? p.score;
-      a.carriedChips = t?.carriedChips ?? a.carriedChips;
-      a.spawnTime = t?.spawnTime ?? a.spawnTime;
-      a.targetAngle = p.lastInputAngle;
-      a.bodyRadius = p.bodyRadius;
-      a.cachedBodyLength = p.bodyLen;
-      a.cachedBodyScore = t?.score ?? a.cachedBodyScore;
-      a.snapDist = 0;
-      if (t) {
-        a.skinId = t.skinId;
-        a.rarity = t.rarity;
-        a.color = t.color;
-        a.headColor = t.headColor;
-      }
-      return a;
-    }
-
     const t = this.snakes.get(id);
     if (!t || !t.pathReady) return null;
 
+    // Safety: if PathBuffer data is empty or corrupted, replace it
     if (!t.path.data || t.path.data.length === 0 || t.path.length === 0) {
       const newCap = Math.max(Math.ceil(t.bodyLen * 3), 300);
       t.path = new PathBuffer(newCap);
@@ -760,6 +808,8 @@ export class RemoteSnakeManager {
       if (!t.path.data || t.path.data.length === 0 || t.path.length < 2) return null;
     }
 
+    // Ensure headX/headY are valid numbers (PathBuffer getter can return 0
+    // if headSegIdx gets corrupted or data array is out of bounds)
     const rawHeadX = t.path.headX;
     const rawHeadY = t.path.headY;
     const headX = typeof rawHeadX === 'number' && isFinite(rawHeadX) ? rawHeadX : t.prevHeadX;
@@ -767,6 +817,9 @@ export class RemoteSnakeManager {
     const safeHeadX = typeof headX === 'number' && isFinite(headX) ? headX : 0;
     const safeHeadY = typeof headY === 'number' && isFinite(headY) ? headY : 0;
 
+    // FIX H1: prevHeadX/Y must be the PREVIOUS snapshot's head, NOT the
+    // current head — otherwise the render-time interpolation is a no-op and
+    // the camera (and every snake) moves in discrete 20Hz steps.
     const safePrevX = typeof t.prevHeadX === 'number' && isFinite(t.prevHeadX) ? t.prevHeadX : safeHeadX;
     const safePrevY = typeof t.prevHeadY === 'number' && isFinite(t.prevHeadY) ? t.prevHeadY : safeHeadY;
 
@@ -786,50 +839,83 @@ export class RemoteSnakeManager {
       this._adapterCache.set(id, a);
     }
     a.name = t.name;
-    // Refresh path ref EVERY update — rebuildPath() can replace the buffer
+    // FIX E1: refresh the path reference EVERY update — rebuildPath() REPLACES
+    // tracked.path with a new PathBuffer whenever capacity is insufficient, so
+    // an adapter created earlier still points at the old (frozen) buffer.
     a.path = t.path;
 
-    const nowMsV = nowMs();
-    // ── SMOOTH-TURN (2026-11-29): curved head interpolation (web parity) ─
+    // ── SMOOTH-TURN (2026-11-29): curved head interpolation ──────────────
     // 1. PLAYOUT CLOCK phase (EMA-smoothed snapshot interval + bounded
-    //    HEAD_OVERSHOOT) instead of the raw elapsed/50ms hard clamp — the
-    //    clamp froze the head at the last target whenever a snapshot arrived
-    //    late (the "stuck for a micro second" feel while turning/coiling).
-    // 2. HERMITE CURVE instead of the straight chord — the server moves at
-    //    20Hz (up to ~27° heading change per 4.8px snapshot step at the
-    //    tightest coil radius), so linear chords rendered every turn as a
-    //    visible polygon and the head sprite (last-5px path facing) snapped
-    //    at 20Hz. Heading-tangent Hermite reproduces the server's circular
-    //    arc almost exactly; opposing headings fall back to the chord.
-    // 3. PHASE HANDOVER: u continues from segU0 (derived at each arrival by
-    //    projecting the rendered head onto the new snapshot chord — see
-    //    updateSnapshot) — position continuous across arrivals regardless of
-    //    network jitter or burst deliveries.
+    //    HEAD_OVERSHOOT) instead of the raw elapsed/50ms hard clamp.
+    // 2. HERMITE CURVE instead of the straight chord — reproduces the
+    //    server's circular arc between snapshot heads; opposing headings
+    //    fall back to the linear chord.
+    // 3. PHASE HANDOVER: u continues from segU0 (see updateSnapshot).
+    // JITTER BUFFER (web 474213f): pick the two HISTORY snapshots that
+    // bracket the playout time (renderTick) instead of arrival-synchronised
+    // elapsed blending — snakes are drawn on a steady server-time clock.
+    const nowMsV = nowMs();
     const elapsed = nowMsV - t.lastSnapTime;
-    const u = Math.min(HEAD_OVERSHOOT, t.segU0 + (elapsed / this.playIv) * (1 - t.segU0));
-    const blendedAngle = lerpAngle(t.prevAngle, t.targetAngle, Math.min(u, 1));
-    const chordDx = t.targetHeadX - t.prevHeadX;
-    const chordDy = t.targetHeadY - t.prevHeadY;
+    let pHX = t.prevHeadX, pHY = t.prevHeadY, pA = t.prevAngle;
+    let tHX = t.targetHeadX, tHY = t.targetHeadY, tA = t.targetAngle;
+    let uRaw = t.segU0 + (elapsed / this.playIv) * (1 - t.segU0);
+    const h = t.history;
+    if (this._clockInit && h.length >= 2) {
+      const rt = this.renderTick(nowMsV);
+      let i = 0;
+      while (i + 1 < h.length && h[i + 1].tick > rt) i++;
+      if (i + 1 >= h.length) {
+        // older than everything we have — hold the oldest point
+        i = h.length - 2;
+        uRaw = 0;
+      } else {
+        const span = Math.max(1, h[i].tick - h[i + 1].tick);
+        uRaw = (rt - h[i + 1].tick) / span;
+      }
+      pHX = h[i + 1].x; pHY = h[i + 1].y; pA = h[i + 1].angle;
+      tHX = h[i].x; tHY = h[i].y; tA = h[i].angle;
+    }
+    const u = Math.min(HEAD_OVERSHOOT, Math.max(0, uRaw));
+    const uHermite = Math.min(1, u);
+    const uExtra = u - uHermite;
+    const blendedAngle = lerpAngle(pA, tA, uHermite);
+    const chordDx = tHX - pHX;
+    const chordDy = tHY - pHY;
     const chordLenSq = chordDx * chordDx + chordDy * chordDy;
     let blendedHeadX: number;
     let blendedHeadY: number;
-    const snapTurn = Math.atan2(Math.sin(t.targetAngle - t.prevAngle), Math.cos(t.targetAngle - t.prevAngle));
+    const snapTurn = Math.atan2(Math.sin(tA - pA), Math.cos(tA - pA));
     if (chordLenSq > 0.0001 && Math.cos(snapTurn) > 0) {
-      const t2 = u * u;
-      const t3 = t2 * u;
+      // Inscribed-circle tangents (web:940-956): because server step k moves
+      // along targetAngle (angle_k), the circumscribed circle's tangent at
+      // vertex k-1 is prevAngle + snapTurn*0.5 and at vertex k is targetAngle
+      // + snapTurn*0.5 (whose average equals the chord angle targetAngle).
+      const chordLen = Math.sqrt(chordLenSq);
+      const t2 = uHermite * uHermite;
+      const t3 = t2 * uHermite;
       const h00 = 2 * t3 - 3 * t2 + 1;
-      const h10 = t3 - 2 * t2 + u;
+      const h10 = t3 - 2 * t2 + uHermite;
       const h01 = -2 * t3 + 3 * t2;
       const h11 = t3 - t2;
-      const m0x = Math.cos(t.prevAngle) * Math.sqrt(chordLenSq);
-      const m0y = Math.sin(t.prevAngle) * Math.sqrt(chordLenSq);
-      const m1x = Math.cos(t.targetAngle) * Math.sqrt(chordLenSq);
-      const m1y = Math.sin(t.targetAngle) * Math.sqrt(chordLenSq);
-      blendedHeadX = h00 * t.prevHeadX + h10 * m0x + h01 * t.targetHeadX + h11 * m1x;
-      blendedHeadY = h00 * t.prevHeadY + h10 * m0y + h01 * t.targetHeadY + h11 * m1y;
+      const v0Ang = pA + snapTurn * 0.5;
+      const v1Ang = tA + snapTurn * 0.5;
+      const m0x = Math.cos(v0Ang) * chordLen;
+      const m0y = Math.sin(v0Ang) * chordLen;
+      const m1x = Math.cos(v1Ang) * chordLen;
+      const m1y = Math.sin(v1Ang) * chordLen;
+      blendedHeadX = h00 * pHX + h10 * m0x + h01 * tHX + h11 * m1x;
+      blendedHeadY = h00 * pHY + h10 * m0y + h01 * tHY + h11 * m1y;
+      if (uExtra > 0) {
+        // Overshoot extension (web:959-963): when u > 1 continue along the
+        // circle past the target vertex — NEVER evaluate the Hermite beyond
+        // t=1 (the old code fed u up to 1.2 into h00..h11, which curls back).
+        const extAng = lerpAngle(v1Ang, v1Ang + snapTurn, uExtra);
+        blendedHeadX += Math.cos(extAng) * chordLen * uExtra;
+        blendedHeadY += Math.sin(extAng) * chordLen * uExtra;
+      }
     } else {
-      blendedHeadX = t.prevHeadX + chordDx * u;
-      blendedHeadY = t.prevHeadY + chordDy * u;
+      blendedHeadX = pHX + chordDx * u;
+      blendedHeadY = pHY + chordDy * u;
     }
     // Remember where this snake was rendered this frame — updateSnapshot()
     // projects THIS position onto the next snapshot chord (phase handover).
@@ -837,34 +923,71 @@ export class RemoteSnakeManager {
     t.lastBlendY = blendedHeadY;
     t.lastBlendAngle = blendedAngle;
 
-    // Smooth per-frame path advance (ANY refresh rate): append a new path
-    // point whenever the head point has traveled one DENSE_STEP (≈1.6px) from
-    // the last written point; otherwise slide the head point toward the
-    // blended position. The old rule (prepend when dist ≥ 1px per frame)
-    // never fired at 120Hz displays — the head point slid forever and the
-    // body trail stopped growing (straight-line body artifact on
-    // high-refresh phones).
+    // Smooth per-frame path advance at uniform DENSE_STEP along a C1 Hermite
+    // arc (web:977-1032) so multi-step frames (30fps / boost / snapshot
+    // catch-up) never stamp straight polygonal chords into coils. steps is
+    // span-based (capped at 8), so 120Hz displays simply advance fewer
+    // sub-steps per frame — no per-frame-distance special-casing needed.
     if (t.pathReady && t.path.length >= 2) {
-      const curX = t.path.headX;
-      const curY = t.path.headY;
-      const dx = blendedHeadX - curX;
-      const dy = blendedHeadY - curY;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const segLen = Math.hypot(curX - t.path.getX(1), curY - t.path.getY(1));
-      if (segLen >= DENSE_STEP) {
+      const anchorX = t.path.getX(1);
+      const anchorY = t.path.getY(1);
+      const adx = blendedHeadX - anchorX;
+      const ady = blendedHeadY - anchorY;
+      const span = Math.sqrt(adx * adx + ady * ady);
+      if (span >= DENSE_STEP) {
+        const steps = Math.min(8, Math.floor(span / DENSE_STEP));
+        // Incoming anchor tangent (from path[2] -> path[1]) & outgoing blendedAngle
+        let t0x = adx, t0y = ady;
+        if (t.path.length >= 3) {
+          const prevX = anchorX - t.path.getX(2);
+          const prevY = anchorY - t.path.getY(2);
+          const pLen = Math.sqrt(prevX * prevX + prevY * prevY);
+          if (pLen > 0.001) {
+            t0x = (prevX / pLen) * span;
+            t0y = (prevY / pLen) * span;
+          }
+        }
+        const t1x = Math.cos(blendedAngle) * span;
+        const t1y = Math.sin(blendedAngle) * span;
+        const evalSub = (f: number): [number, number] => {
+          const f2 = f * f;
+          const f3 = f2 * f;
+          const c00 = 2 * f3 - 3 * f2 + 1;
+          const c10 = f3 - 2 * f2 + f;
+          const c01 = -2 * f3 + 3 * f2;
+          const c11 = f3 - f2;
+          return [
+            c00 * anchorX + c10 * t0x + c01 * blendedHeadX + c11 * t1x,
+            c00 * anchorY + c10 * t0y + c01 * blendedHeadY + c11 * t1y,
+          ];
+        };
+        const [x1, y1] = evalSub(DENSE_STEP / span);
+        t.path.headX = x1;
+        t.path.headY = y1;
+        tightenPathCoils(t.path, t.bodyRadius, t.boosting, 10);
+        for (let s = 2; s <= steps; s++) {
+          const [xs, ys] = evalSub((s * DENSE_STEP) / span);
+          t.path.prepend(xs, ys);
+          tightenPathCoils(t.path, t.bodyRadius, t.boosting, 10);
+        }
         t.path.prepend(blendedHeadX, blendedHeadY);
-        const maxSegs = Math.ceil((t.bodyLen * SEGMENT_SPACING) / DENSE_STEP) + 5;
-        t.path.trimTo(maxSegs);
-      } else if (dist > 0.001) {
+        const trimCd = (t._trimCountdown ?? 0) - steps;
+        if (trimCd <= 0) {
+          const visualPx = computeVisualBodyPx(t.score);
+          trimPathByArc(t.path, visualPx, 100);
+          t._trimCountdown = 12;
+        } else {
+          t._trimCountdown = trimCd;
+        }
+      } else if (span > 0.001) {
         t.path.headX = blendedHeadX;
         t.path.headY = blendedHeadY;
       }
     }
 
-    // SELF-PREDICTION: a.angle carries the per-frame continuous render angle
-    // and renderPrevAngle equals it — computeRenderAngle's playout-alpha lerp
-    // is a no-op for remote snakes (the self snake no longer comes through
-    // this path — it renders from the predictor).
+    // a.angle carries the per-frame continuous render angle and
+    // renderPrevAngle equals it — computeRenderAngle's playout-alpha lerp is
+    // a no-op for remote snakes (the self snake included).
     a.angle = blendedAngle;
     a.prevAngle = t.prevAngle;
     a.renderPrevAngle = a.angle;
@@ -882,8 +1005,11 @@ export class RemoteSnakeManager {
     a.rarity = t.rarity;
     a.snapDist = t.snapDist;
 
-    // Extrapolation (remote snakes only — the self snake renders from the
-    // predictor with no offset).
+    // Extrapolation (web:1076-1085, all snakes — the web's player-only
+    // SELF_LEAD branch is a net zero with SELF_LEAD_MS=0 and was dropped):
+    // fresh snapshot → decay the previously-applied offset back to 0 over
+    // EXTRAP_DECAY_MS; stale (snapshot late/missing) → hold position instead
+    // of guessing forward (FIX SHAKE).
     if (elapsed <= SNAPSHOT_INTERVAL_MS) {
       const k = Math.max(0, 1 - (nowMsV - t.decayStart) / EXTRAP_DECAY_MS);
       t.extrapX = t.decayFromX * k;
@@ -897,50 +1023,31 @@ export class RemoteSnakeManager {
     return a;
   }
 
+  /** Clear all tracked snakes and their render-side per-snake state. */
   clearAll() {
     for (const id of this.snakes.keys()) {
       clearSmoothedSegs(id);
     }
     this.snakes.clear();
-    this._adapterCache.clear();
+    this._adapterCache.clear(); // Tier-2: adapters reference tracked paths — drop them too
   }
 
+  /** Get all tracked snake IDs */
   getSnakeIds(): string[] {
     return [...this.snakes.keys()];
   }
 
+  /** Get the player's snake ID (FIX MULTI-1: strictly THIS device's snake) */
   getPlayerSnakeId(): string | null {
     return this.playerSnakeId;
   }
 
+  /** FIX MULTI-1: set the authoritative self snake id (from the JOINED
+   *  message). Must be called before/at the first snapshot; snapshots are
+   *  only sent to joined players, so this always precedes first use. */
   setSelfSnakeId(id: string | null): void {
-    if (id !== this.selfSnakeId) {
-      // New identity (join / respawn / rejoin) — the old prediction belongs
-      // to the previous snake; re-seed from the next self snapshot.
-      this.selfPredictor.invalidate();
-      this.selfSeenAtMs = 0;
-    }
     this.selfSnakeId = id;
     if (id === null) this.playerSnakeId = null;
-  }
-
-  /**
-   * SELF-PREDICTION: advance the own snake's local 60Hz simulation with LIVE
-   * input (app port of web stepSelf). Called once per render frame from
-   * useGameLoop BEFORE updateSnapshot, so the reconcile measures the
-   * prediction error against the fully-stepped current state. Input is
-   * applied THIS frame — the offline-identical instant steer that removes
-   * the 90-220ms online delay.
-   */
-  stepSelf(nowMsV: number, targetAngle: number, wantBoost: boolean, dtMs: number): void {
-    if (this.playerSnakeId === null) return;
-    // Freeze while the self snake is missing from snapshots (death / despawn
-    // / vanish grace) — a prediction running blind would drift into garbage.
-    if (this.selfSeenAtMs <= 0 || nowMsV - this.selfSeenAtMs > 200) {
-      this.selfPredictor.freeze();
-      return;
-    }
-    this.selfPredictor.step(nowMsV, targetAngle, wantBoost, dtMs);
   }
 
   // Color → glowColor reverse lookup (built once)
@@ -956,7 +1063,8 @@ export class RemoteSnakeManager {
     return RemoteSnakeManager._glowMap;
   }
 
-  /** Remote foods → FoodOrb[] (pooled, zero-alloc). */
+  /** Remote foods → FoodOrb[] (pooled, zero-alloc).
+   *  Tier-2: reuses a pre-allocated array + FoodOrb pool. */
   buildFoodArray(foods: RemoteFood[]): FoodOrb[] {
     const glowMap = RemoteSnakeManager.getGlowMap();
     const arr = this._foodArray;
@@ -970,12 +1078,17 @@ export class RemoteSnakeManager {
     }
     for (let i = 0; i < foods.length; i++) {
       const f = foods[i];
-      const o = pool[i];
-      o.size = f.r >= 2.5 ? 'large' : f.r >= 1.75 ? 'medium' : 'small';
-      o.value = f.r >= 2.5 ? 50 : f.r >= 1.75 ? 15 : 5;
+      const o = pool[i] as FoodOrbWithOrigin;
+      // Map server radius to size: FOOD_RADII = [2.8, 3.8, 5.0] + larger corpse orbs
+      o.size = f.r >= 4.4 ? 'large' : f.r >= 3.2 ? 'medium' : 'small';
+      o.value = f.r >= 4.4 ? 5 : f.r >= 3.2 ? 3 : 1;
       o.id = i;
       o.x = f.x;
       o.y = f.y;
+      // Server position, kept so OnlineFoodPredictor can animate the magnet
+      // pull from it and match the orb across food refreshes.
+      o.origX = f.x;
+      o.origY = f.y;
       o.radius = f.r;
       o.color = f.color;
       o.glowColor = glowMap.get(f.color) || f.color;
@@ -985,19 +1098,55 @@ export class RemoteSnakeManager {
     return arr;
   }
 
-  /** Synthetic GameState for the shared renderer (pooled, mutated in place). */
+  /** Build a synthetic GameState for the shared renderer.
+   *  Tier-2: reuses the snake Map and the state object (mutated in place).
+   *  Consumers render within the frame — nothing retains these objects.
+   *
+   *  VIEWPORT CULL (web:1173-1215, 2026-12-13 perf fix): building the
+   *  Hermite adapter for ALL tracked snakes (up to 500) on EVERY rAF frame
+   *  while the render loop culled 90% of them one line later was ~30k
+   *  curve evals/sec. Pass cull bounds to skip adapter math for snakes
+   *  whose head is well outside the viewport. The player's own adapter is
+   *  ALWAYS built (camera + HUD need it every frame). Culling is a
+   *  superset of the render cull (bigger margin), so nothing that would
+   *  render is skipped; a snake that re-enters view catches its path up on
+   *  the next snapshot (the adapter advance is span-based and self-healing
+   *  via trimPathByArc). */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  buildGameState(snap: GameSnapshot, arenaConfig: ArenaConfigLike): any {
+  buildGameState(
+    snap: GameSnapshot,
+    arenaConfig: ArenaConfigLike,
+    cull?: { left: number; right: number; top: number; bottom: number } | null,
+  ): any {
     const snakeMap = this._snakeMap;
     snakeMap.clear();
     let playerSnake: Snake | null = null;
 
+    // Rebuild the pooled food array from the latest server list every frame
+    // (native protocol has no foodSeq gate — web's skip-rebuild is a pure
+    // optimization; this also resets predictor-mutated x/y to server truth).
     this.buildFoodArray(snap.foods);
 
+    // Iterate keys directly (getSnakeIds() spread-allocates an array)
     for (const id of this.snakes.keys()) {
+      if (cull && id !== this.playerSnakeId) {
+        const t = this.snakes.get(id);
+        if (t) {
+          // body length in px + 800px headway; capped so a giant snake's
+          // margin alone can never cover the whole map at high zoom.
+          const m = Math.min((t.bodyLen || 0) + 800, 6000);
+          if (t.targetHeadX < cull.left - m || t.targetHeadX > cull.right + m ||
+              t.targetHeadY < cull.top - m || t.targetHeadY > cull.bottom + m) {
+            continue;
+          }
+        }
+      }
       const snake = this.buildSnakeAdapter(id);
       if (snake) {
         snakeMap.set(id, snake);
+        // FIX MULTI-1: st.player is THIS device's snake by exact id — the old
+        // last-isPlayer-wins scan adopted the other real player's snake as
+        // soon as it was tracked after ours (camera/HUD/controls hijack).
         if (this.playerSnakeId !== null && id === this.playerSnakeId) playerSnake = snake;
       }
     }

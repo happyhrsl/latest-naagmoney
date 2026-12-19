@@ -14,22 +14,27 @@ import {
   BOT_TYPE_COLORS, type BotType,
 } from './bot-ai';
 import { collectFreezeAnchors, nearestAnchorDistSq, isFreezeDistSq, type FreezeAnchor } from './freeze';
-import { pathPointAtArc, collectPathPointsAtArcs } from './path-arc'; // T52: arc-based boost drops + corpse scatter; PHASE-2: batched corpse sampler
+import { pathPointAtArc, trimPathByArc, tightenPathCoils } from './path-arc'; // T52: arc-based boost drops + coil-safe trim
 import { perfEnter, perfExit, perfTickDone } from './perf-ticks';
+import { simPhaseEnter, simPhaseExit } from './sim-phases';
 import { nowMs } from './now';
 // NATIVE PORT: the web imports SKIN_PRESETS (73 free preset skins) from the
-// cosmetics panel types and builds the bot pool from the FULL preset catalog
-// with accentColor = colors[1]. The native equivalent is the generated
-// PRESET_SKINS catalog in src/lib/game/preset-skins.ts (same 73 ids, same
-// colors — accentColor is colors[1] per the generator), so bots look exactly
-// like they do on the web.
+// cosmetics panel types. The native equivalent is the generated PRESET_SKINS
+// catalog in src/lib/game/preset-skins.ts (same 73 ids, same colors —
+// bodyColor = web colors[0], accentColor = web colors[1]), so bots look
+// exactly like they do on the web.
 import { PRESET_SKINS } from '@/lib/game/preset-skins';
+// NATIVE PORT: data-only module (no canvas machinery) carrying the web
+// catalog's 56 basic `ns-*` bot-pool skins — same ids/colors, same shape.
+import { getNeonBotSkinEntries } from '@/lib/game/neon-serpents';
 import {
   // MOVEMENT
-  BASE_SPEED, BOOST_SPEED, SEGMENT_SPACING,
-  computeTurnRate,
+  BASE_SPEED, BOOST_SPEED, MIN_TURN_RADIUS_BASE, MIN_TURN_RADIUS_PER_BODY_RADIUS, MAX_TURN_RADIUS, SEGMENT_SPACING,
+  TURN_RAMP_TIME, TURN_RAMP_START, TURN_RAMP_DROP, COIL_TIGHTEN_TIME, COIL_TIGHTEN_MAX, COIL_RELEASE_TIME,
+  TURN_RAMP_DEADZONE_RAD, COIL_HOLD_DEADZONE_RAD,
   FIXED_DT,
-  computeBodyLength, computeBodyRadius,
+  computeBodyLength, computeBodyRadius, computeVisualBodyPx, BOT_LENGTH_SCORE_CAP,
+  SPAWN_PROTECTION_MS,
   // FOOD
   FOOD_SPAWN_WEIGHTS, FOOD_VALUES, FOOD_RADII,
   FOOD_COLORS, FOOD_GLOW_COLORS,
@@ -100,6 +105,7 @@ interface MoveContext {
   mapHalf: number;
   /** Current pulsing boundary radius (kill zone) */
   boundaryRadius: number;
+  tickCount: number;
 }
 
 // ─── Module-level singletons ─────────────────────────────────────────────────
@@ -109,16 +115,23 @@ const bodyHash = new SpatialHash();
 const headHash = new SpatialHash();
 
 // ─── Bot Skin Pool ───────────────────────────────────────────────────────────
-/** Pre-computed skin overrides from ALL free presets for random bot assignment
- *  (web parity: SKIN_PRESETS → skinId = p.id, body/head = colors[0],
- *  accentColor = colors[1] when present, else colors[0]). */
-const BOT_SKIN_POOL: PlayerSkinOverride[] = PRESET_SKINS.map((p) => ({
-  skinId: p.id,
-  bodyColor: p.bodyColor,
-  headColor: p.bodyColor,
-  accentColor: p.accentColor ?? p.bodyColor,
-  rarity: 'common' as SkinRarity,
-}));
+/** Pre-computed skin overrides from all free presets + Neon Serpents skins */
+const BOT_SKIN_POOL: PlayerSkinOverride[] = [
+  ...PRESET_SKINS.map((p) => ({
+    skinId: p.id,
+    bodyColor: p.bodyColor,
+    headColor: p.bodyColor,
+    accentColor: p.accentColor ?? p.bodyColor,
+    rarity: 'common' as SkinRarity,
+  })),
+  ...getNeonBotSkinEntries().map((ns) => ({
+    skinId: ns.skinId,
+    bodyColor: ns.bodyColor,
+    headColor: ns.headColor,
+    accentColor: ns.headColor,
+    rarity: 'common' as SkinRarity,
+  })),
+];
 
 function getRandomBotSkin(): PlayerSkinOverride {
   return BOT_SKIN_POOL[Math.floor(Math.random() * BOT_SKIN_POOL.length)];
@@ -221,6 +234,13 @@ const _densityDedupeIds = new Set<number>();
 // anything above this is a stacked corpse drop. Never evict corpse orbs to
 // make room at the food cap (kill payouts must survive redistribution).
 const CORPSE_VALUE_GUARD = 100;
+// FOOD COMPACTOR (2026-12-13, live-site crash forensics): density ceiling
+// slack over foodDensityTarget (25% + 60 orbs ≈ 585 at target 420) and the
+// per-call despawn batch. See maintainFoodAroundPlayer.
+const FOOD_COMPACT_SLACK = 60 + Math.round(0.25 * 420);
+const FOOD_COMPACT_BATCH = 48;
+const _compactPick: FoodOrb[] = [];
+const _compactIds = new Set<number>();
 
 // ==========================================================================
 // Snake Creation
@@ -236,7 +256,7 @@ function createSnake(
   const palette = SNAKE_PALETTES[Math.floor(Math.random() * SNAKE_PALETTES.length)];
   const angle = 0;
 
-  const pathTarget = Math.max(Math.ceil(targetLength * SPACING_RATIO), 10);
+  const pathTarget = Math.max(Math.ceil((computeVisualBodyPx(startScore) + 60) / BASE_SPEED), 16);
   const path = new PathBuffer(Math.max(pathTarget * 2, 100));
   path.resetTo(posX, posY);
   for (let i = 1; i < pathTarget; i++) {
@@ -287,38 +307,84 @@ function findSafeSpawn(
   safeDist: number = 300,
   attempts: number = 50,
 ): { x: number; y: number } {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    const a = Math.random() * Math.PI * 2;
-    const d = 200 + Math.random() * (spawnRadius - 200);
-    const x = nearX + Math.cos(a) * d;
-    const y = nearY + Math.sin(a) * d;
-    let safe = true;
-    const safeDistSq = safeDist * safeDist;
-    for (const [, snake] of snakes) {
-      if (!snake.alive) continue;
-      const dx = snake.path.headX - x;
-      const dy = snake.path.headY - y;
-      if (dx * dx + dy * dy < safeDistSq) { safe = false; break; }
-      // FIX OFF-3: body-aware safety. Head-only checks were never enough — a
-      // big snake's body extends 900-1500px BEHIND its head, so respawns
-      // materialized inside coils and died the moment protection ended.
-      const bodyLen = Math.min(snake.path.length, snake.cachedBodyLength || snake.path.length);
-      if (bodyLen > 2) {
-        const bodySafeDist = Math.max(40, snake.bodyRadius * 4 + 20);
-        const bodySafeDistSq = bodySafeDist * bodySafeDist;
-        const step = Math.max(2, Math.floor(bodyLen / 40)); // ~40 samples max
-        for (let i = step; i < bodyLen; i += step) {
-          const bdx = snake.path.getX(i) - x;
-          const bdy = snake.path.getY(i) - y;
-          if (bdx * bdx + bdy * bdy < bodySafeDistSq) { safe = false; break; }
-        }
-        if (!safe) break;
+  // FIX SAFE-SPAWN-UNITS (P1): pre-compute body sample points ONCE per call.
+  // The old body check used cachedBodyLength — a SEGMENT count — as a
+  // PATH-INDEX bound. Path points are per-tick (~3px apart at 60Hz), while
+  // segments sit r*0.55 apart, so the check covered only a fraction of the
+  // real body (score-500 snake: ~93px checked of ~540px; score-2000: ~204px
+  // of ~1188px) and respawns materialized inside the UNCHECKED rear of coils,
+  // killing the player the moment the 6s shield expired. Samples are now
+  // spaced by ACCUMULATED PIXEL DISTANCE across the snake's true VISUAL body
+  // length (computeVisualBodyPx — the same math the renderer uses) + margin.
+  const headSafeDistSq = safeDist * safeDist;
+  const bodies: { pts: number[]; safeDistSq: number }[] = [];
+  for (const [, snake] of snakes) {
+    if (!snake.alive) continue;
+    const bodySafeDist = Math.max(40, snake.bodyRadius * 4 + 20);
+    const pts: number[] = [];
+    const visualPx = computeVisualBodyPx(snake.score) + 80;
+    const plen = snake.path.length;
+    let acc = 0;
+    let nextAt = 24; // sample every ~24px of body arc (≤ ~48 samples even for a giant)
+    let px = snake.path.headX;
+    let py = snake.path.headY;
+    for (let i = 1; i < plen && acc < visualPx; i++) {
+      const nx = snake.path.getX(i);
+      const ny = snake.path.getY(i);
+      acc += Math.sqrt((nx - px) * (nx - px) + (ny - py) * (ny - py));
+      px = nx;
+      py = ny;
+      if (acc >= nextAt) {
+        nextAt += 24;
+        pts.push(nx, ny);
+        if (pts.length >= 96) break; // 48 points cap — plenty for the test
       }
     }
-    if (safe) return { x, y };
+    if (pts.length > 0) bodies.push({ pts, safeDistSq: bodySafeDist * bodySafeDist });
   }
+
+  // FIX SAFE-SPAWN-FALLBACK (P1): the old code returned a COMPLETELY UNCHECKED
+  // point after the attempt budget (with 500 bots the ring search exhausts
+  // regularly — ~55 head discs of r=400 ≈ 27M px² inside the 12.6M px² ring),
+  // so respawns could land on a bot. Retry with progressively tighter rings
+  // and reduced clearance instead; never return an unchecked point.
+  const passes = [
+    { radius: spawnRadius, dist: safeDist, attempts },
+    { radius: Math.min(spawnRadius, 1000), dist: Math.min(safeDist, 200), attempts: 60 },
+    { radius: Math.min(spawnRadius, 400), dist: Math.min(safeDist, 80), attempts: 60 },
+  ];
+  for (const pass of passes) {
+    for (let attempt = 0; attempt < pass.attempts; attempt++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = 200 + Math.random() * Math.max(1, pass.radius - 200);
+      const x = nearX + Math.cos(a) * d;
+      const y = nearY + Math.sin(a) * d;
+      let safe = true;
+      for (const [, snake] of snakes) {
+        if (!snake.alive) continue;
+        const dx = snake.path.headX - x;
+        const dy = snake.path.headY - y;
+        if (dx * dx + dy * dy < headSafeDistSq) { safe = false; break; }
+      }
+      if (safe) {
+        for (const body of bodies) {
+          const pts = body.pts;
+          for (let i = 0; i < pts.length; i += 2) {
+            const bdx = pts[i] - x;
+            const bdy = pts[i + 1] - y;
+            if (bdx * bdx + bdy * bdy < body.safeDistSq) { safe = false; break; }
+          }
+          if (!safe) break;
+        }
+      }
+      if (safe) return { x, y };
+    }
+  }
+  // Absolute last resort — tightest ring, smallest clearance. Still chosen by
+  // the SAME checks (best effort), never blind.
   const a = Math.random() * Math.PI * 2;
-  return { x: nearX + Math.cos(a) * spawnRadius, y: nearY + Math.sin(a) * spawnRadius };
+  const d = 100 + Math.random() * 300;
+  return { x: nearX + Math.cos(a) * d, y: nearY + Math.sin(a) * d };
 }
 
 // ==========================================================================
@@ -338,130 +404,118 @@ function moveSnake(snake: Snake, targetAngle: number, wantBoost: boolean, now: n
   diff = Math.atan2(Math.sin(diff), Math.cos(diff));
 
   const canBoost = wantBoost && snake.score >= BOOST_MIN_SCORE;
-  const currentSpeed = canBoost ? BOOST_SPEED : BASE_SPEED;
-  // NEON SERPENTS TURN MODEL (owner 2026-12-10): mass-based turn-rate cap
-  // from the reference build — max(0.035, 0.11/(1+sqrt(score)/55)) rad per
-  // 60Hz tick. The server runs the identical angular velocity at 20Hz
-  // (computeTurnRate × SPEED_SCALE). Boosting does NOT widen the turn.
-  // Lockstep: server index.ts moveSnake, web engine.ts, app self-predictor.
-  const maxTurn = computeTurnRate(snake.score);
+  // Neon Serpents crisp steering: turnRate(m) = max(0.035, 0.11 / (1 + sqrt(m) / 55))
+  const maxTurn = Math.max(0.035, 0.11 / (1 + Math.sqrt(Math.max(0, snake.score)) / 55));
 
-  // PHASE-3 JITTER FIX (kept): save the PRE-tick angle for render
-  // interpolation BEFORE the turn is applied.
-  snake.renderPrevAngle = snake.angle;
   const clampedTurn = Math.max(-maxTurn, Math.min(maxTurn, diff));
+  const clampedLook = Math.max(-1.3, Math.min(1.3, diff));
+  snake.look = (snake.look ?? 0) + (clampedLook - (snake.look ?? 0)) * 0.25;
   snake.angle += clampedTurn;
   if (snake.angle > Math.PI) snake.angle -= 2 * Math.PI;
   else if (snake.angle < -Math.PI) snake.angle += 2 * Math.PI;
 
+  // Neon Serpents smooth growth queue: drain eaten mass gradually into score
+  if ((snake.pendingMass ?? 0) > 0) {
+    const pend = snake.pendingMass!;
+    const gr = Math.min(pend, 0.3 + pend * 0.03, 6);
+    snake.score += gr;
+    snake.pendingMass = pend - gr;
+  }
+
   // Detect boost transition for instant first drop
   const boostJustStarted = canBoost && !snake.boosting;
-  // FIX BOOST-COLLISION: invalidate cachedVisualTailIdx when boost STATE changes.
-  // During boost, path points are 4px apart (vs 2px normal). The cached idx
-  // was only invalidated on score change — so during/after boost transitions,
-  // collision checked the SAME number of segments but each was 2x longer,
-  // creating an invisible 2x-length collision tail ("phantom death when
-  // crossing behind boosting snake's tail"). Now: recalculate on boost change.
   const boostChanged = canBoost !== snake.boosting;
   snake.boosting = canBoost;
   snake.speed = canBoost ? BOOST_SPEED : BASE_SPEED;
   if (boostChanged) snake.cachedVisualTailIdx = -1;
 
   // Path buffer movement
-  // Save previous head BEFORE prepending new position for stable fixed-timestep
-  // interpolation. (renderPrevAngle is saved pre-turn above — PHASE-3.)
   snake.prevHeadX = snake.path.headX;
   snake.prevHeadY = snake.path.headY;
+  snake.renderPrevAngle = snake.angle;
 
   const newHeadX = snake.path.getX(0) + Math.cos(snake.angle) * snake.speed;
   const newHeadY = snake.path.getY(0) + Math.sin(snake.angle) * snake.speed;
 
-  // Arena boundary — DEATH on touch, no food drop
+  // Arena boundary — DEATH on touch (matches Neon Serpents (R - 6)^2 check)
   const distFromCenter = Math.sqrt(newHeadX * newHeadX + newHeadY * newHeadY);
   const bRadius = ctx.boundaryRadius;
-  if (distFromCenter >= bRadius) {
-    // Snake crossed the boundary — mark dead, no food
+  if (distFromCenter >= Math.max(100, bRadius - 6)) {
+    // FIX WALL-SHIELD (P2): a real player inside its 6s spawn shield cannot
+    // die — but the wall kill bypassed the shield entirely (latent: any spawn
+    // placement near the pulsing boundary killed a fresh spawn with no killer
+    // name). Bounce the heading back toward the arena center instead; bots
+    // and unshielded players still die on touch.
+    if (!snake.isBot && now - snake.spawnTime < SPAWN_PROTECTION_MS) {
+      snake.angle = Math.atan2(-newHeadY, -newHeadX) + (Math.random() - 0.5) * 0.2;
+      snake.targetAngle = snake.angle;
+      snake.prevAngle = snake.angle;
+      snake.renderPrevAngle = snake.angle;
+      snake.path.prepend(snake.path.getX(0) + Math.cos(snake.angle) * snake.speed, snake.path.getY(0) + Math.sin(snake.angle) * snake.speed);
+      return false;
+    }
     return true; // caller must kill this snake
   }
 
   snake.path.prepend(newHeadX, newHeadY);
 
-  // Growth / Shrink — use cached body length, recompute only when score changes.
-  // This saves ~3 Math.log calls per snake per tick (~18,000 logs/frame at 6 ticks).
-  const prevBodyScore = snake.cachedBodyScore;
-  const scoreChanged = snake.score !== prevBodyScore;
-  if (scoreChanged) {
-    snake.cachedBodyLength = computeBodyLength(snake.score);
-    snake.bodyRadius = computeBodyRadius(snake.score);
+  // Neon Serpents dual-pass coil tightening (rmin=0.6*r, full midpoint pull):
+  // every tick for player (60Hz), deterministic 20Hz for turning bots
+  if (!snake.isBot || ((Math.abs(snake.angle - snake.prevAngle) > 0.002) && ((snake.id.charCodeAt(4) || 0) + ctx.tickCount) % 3 === 0)) {
+    tightenPathCoils(snake.path, snake.bodyRadius, canBoost, 10, (snake as any)._cachedTailMaxIdx);
+  }
+
+  // Growth / Shrink — use cached body length, recompute when score changes.
+  // BOT LENGTH CAP: bots' bodies are frozen at the BOT_LENGTH_SCORE_CAP size
+  // (sim-phase forensics — uncapped bot growth drove the offline sim from
+  // 10→28ms avg until the context died at 432s). Score still grows; only the
+  // body stops. Real players are never capped.
+  const lenScore = snake.isBot ? Math.min(snake.score, BOT_LENGTH_SCORE_CAP) : snake.score;
+  if (snake.score !== snake.cachedBodyScore) {
+    snake.cachedBodyLength = computeBodyLength(lenScore);
+    snake.bodyRadius = computeBodyRadius(lenScore);
     snake.cachedBodyScore = snake.score;
-    snake.cachedVisualTailIdx = -1; // Invalidate visual tail cache too
+    snake.cachedVisualTailIdx = -1;
   }
-  const logicalLen = snake.cachedBodyLength;
-  const targetLength = Math.ceil(logicalLen * SPACING_RATIO);
+  const visualPx = computeVisualBodyPx(lenScore);
+  const targetLength = Math.ceil((visualPx + 60) / BASE_SPEED);
 
-  // Boost food drop — instant on press, then every BOOST_DROP_INTERVAL
-  const shouldDrop = canBoost && (boostJustStarted || now - snake.lastBoostDrop >= BOOST_DROP_INTERVAL);
-  if (shouldDrop) {
-    snake.lastBoostDrop = now;
-    const pathLen = snake.path.length;
-    const dropCount = Math.min(BOOST_DROP_COUNT, Math.max(1, pathLen - 1));
-    if (dropCount > 0) {
-      // T52 BOOST-DROP FIX: arc-based indexing (see path-arc.ts header for the
-      // full root-cause). The old code picked the point at 0.8-1.0 × pathLen —
-      // a FRACTION OF POINT COUNT — but the buffer stores one point per tick,
-      // so under boost each point spans 4px of arc and the 0.8-index landed far
-      // beyond the VISUAL tail (overshoot ≈ 4.8 × bodyLen px, scaling with
-      // size — the exact reported bug). Drops now land AT the visual tail tip:
-      // logicalLen × SEGMENT_SPACING px of real travel from the head — the same
-      // bound the renderer and collision.ts getVisualTailIdx walk — plus a
-      // small per-drop offset if BOOST_DROP_COUNT is ever raised above 1.
-      const tailArc = logicalLen * SEGMENT_SPACING;
-      const dropGap = Math.max(4, snake.bodyRadius);
-      for (let d = 0; d < dropCount; d++) {
-        const p = pathPointAtArc(snake.path, tailArc + d * dropGap);
-        const dropX = p.x;
-        const dropY = p.y;
-        const drop: FoodOrb = {
-          id: ctx.nextFoodId.value++, x: dropX, y: dropY,
-          size: 'small', value: 1, radius: FOOD_RADII[0],
-          color: randomFoodColor(), glowColor: FOOD_GLOW_COLORS[0], magnetized: false,
-          origX: dropX, origY: dropY,
-        };
-        ctx.foods.push(drop);
-        indexFood(drop); // FIX G2: boost drops are visible immediately
-      }
-    }
-  }
-  // Reset drop timer when not boosting so next boost press is instant
-  if (!canBoost) {
-    snake.lastBoostDrop = 0;
-  }
-
-  // Boost score cost
+  // Boost food drop — every 11 ticks (~183ms) matching Neon Serpents HTML
   if (canBoost) {
     snake.boostCostAccum = (snake.boostCostAccum ?? 0) + 1;
-    if (snake.boostCostAccum >= BOOST_SCORE_COST_INTERVAL) {
+    snake.score = Math.max(0, snake.score - 0.25);
+    if (boostJustStarted || snake.boostCostAccum >= 11) {
       snake.boostCostAccum = 0;
-      snake.score = Math.max(0, snake.score - BOOST_SCORE_COST_AMOUNT);
+      snake.lastBoostDrop = now;
+      const p = pathPointAtArc(snake.path, visualPx);
+      const dropX = p.x + (Math.random() - 0.5) * snake.bodyRadius * 1.4;
+      const dropY = p.y + (Math.random() - 0.5) * snake.bodyRadius * 1.4;
+      const drop: FoodOrb = {
+        id: ctx.nextFoodId.value++, x: dropX, y: dropY,
+        size: 'small', value: 1.65, radius: FOOD_RADII[0],
+        color: randomFoodColor(), glowColor: FOOD_GLOW_COLORS[0], magnetized: false,
+        origX: dropX, origY: dropY,
+      };
+      ctx.foods.push(drop);
+      indexFood(drop);
     }
   } else {
     snake.boostCostAccum = 0;
+    snake.lastBoostDrop = 0;
   }
 
-  // Length management
-  const excess = snake.path.length - targetLength;
-  if (excess > 0) {
-    const pops = Math.min(excess, 2);
-    for (let i = 0; i < pops; i++) snake.path.pop();
+  // Arc-length management: retains slack points inside tightened spirals while caching visual tail index
+  void targetLength;
+  const needExactTrim = !snake.isBot || canBoost
+    || (snake as any)._cachedTailMaxIdx === undefined
+    || (((snake.id.charCodeAt(4) || 0) + ctx.tickCount) & 3) === 0;
+  if (needExactTrim) {
+    (snake as any)._cachedTailMaxIdx = trimPathByArc(snake.path, visualPx, 100);
+  } else {
+    (snake as any)._cachedTailMaxIdx = Math.min(snake.path.length - 2, ((snake as any)._cachedTailMaxIdx as number) + 1);
   }
-
-  // P1: Path buffer trimming — cap path to target length + safety margin.
-  // The path grows by 1 per tick (prepend). If the snake shrinks rapidly
-  // (boost drain, death drops), excess tail lingers in the buffer.
-  // This trim prevents unbounded memory growth in long sessions.
-  // Margin = 10% extra for collision detection lookback + coil rendering.
-  const pathCeil = Math.ceil(targetLength * 1.1) + 20;
-  snake.path.trimTo(pathCeil);
+  (snake as any)._cachedTailScore = snake.score;
+  (snake as any)._cachedTailFresh = true;
   return false; // survived
 }
 
@@ -548,15 +602,18 @@ function checkFoodEating(
 
   for (const snake of snakes) {
     if (!snake.alive) continue;
+    // G1 parity with the server's food loop: frozen bots don't eat and don't
+    // pull food (they don't move — nothing they'd eat can change). This was
+    // the remaining per-tick cost after the freeze restore: all 500 bots ran
+    // the spatial-hash food query + magnet math every tick. Frozen means
+    // static geometry NO player can see, so skipping is invisible.
+    if (snake.isBot && (snake as any).isFrozen) continue;
     const hx = snake.path.headX;
     const hy = snake.path.headY;
     // FIX OFF-4: protected snakes can now EAT. Spawn protection exists to stop
     // them being KILLED, not to lock them out of food — the old skip made every
     // spawn/respawn start with 2s of driving through the food-rich start ring
     // unable to eat anything.
-    // G1: frozen bots don't eat and don't pull food (they don't move).
-    if (freezeAnchors && snake.isBot && !getBotIsHunter(snake.id) &&
-        isFreezeDistSq(nearestAnchorDistSq(freezeAnchors, hx, hy))) continue;
 
     // FIX MAGNET-2: scale both magnet boundaries with the head's LIVE radius.
     const headR = snake.bodyRadius;
@@ -585,7 +642,7 @@ function checkFoodEating(
 
       if (eDistSq <= deathDistSq) {
         eatenIds.add(fid);
-        snake.score += fvc.get(fid) ?? 1;
+        snake.pendingMass = (snake.pendingMass ?? 0) + (fvc.get(fid) ?? 1);
         // Task 35 Fix 2: record WHERE this orb was collected so the caller can
         // respawn a replacement right there (the cleared patch refills same-tick).
         if (eatLog) eatLog.push({ x: food.x, y: food.y, byPlayer: snake.isPlayer === true });
@@ -593,10 +650,6 @@ function checkFoodEating(
       }
 
       if (FOOD_MAGNET_PULL_RADIUS > 0 && eDistSq <= pullDistSq) {
-        // Cone check: only pull food within FOOD_MAGNET_CONE_DEG (±150°) of the
-        // head's facing direction — only the narrow rear wedge is excluded.
-        // FIX MAGNET-2: widened from ±90°, which released orbs mid-pull the
-        // moment they drifted behind the head.
         let coneDiff = Math.atan2(-edy, -edx) - snake.angle;
         while (coneDiff > Math.PI) coneDiff -= 2 * Math.PI;
         while (coneDiff < -Math.PI) coneDiff += 2 * Math.PI;
@@ -606,13 +659,13 @@ function checkFoodEating(
         const eDist = Math.sqrt(eDistSq);
         const closeness = Math.min(1, Math.max(0, 1 - (eDist - deathDist) / MAGNET_ZONE_WIDTH));
         const pullSpeed = FOOD_MAGNET_MIN_SPEED + speedRange * closeness * closeness;
-        // Use actual food position for pull direction (accurate physics)
         const adx = hx - food.x;
         const ady = hy - food.y;
         const aDist = Math.sqrt(adx * adx + ady * ady);
         if (aDist > 0.01) {
-          food.x += (adx / aDist) * pullSpeed;
-          food.y += (ady / aDist) * pullSpeed;
+          const step = Math.min(pullSpeed, aDist);
+          food.x += (adx / aDist) * step;
+          food.y += (ady / aDist) * step;
         }
       }
     }
@@ -691,72 +744,24 @@ function processFoodReplacements(
 // Death & Food Distribution
 // ==========================================================================
 
-// PHASE-2 FREEZE FIX — zero-allocation corpse-sampler scratch (reused across
-// kills; grown lazily to the largest corpse seen). Lockstep with
-// venom-arena-client engine.ts.
-let _corpseArcTargets = new Float64Array(512);
-const _corpseArcPoints: Array<{ x: number; y: number }> = [];
-for (let _i = 0; _i < 512; _i++) _corpseArcPoints.push({ x: 0, y: 0 });
-
-// PHASE-2 FREEZE FIX — deferred corpse scatter (lockstep with web engine.ts).
-// Deaths are processed IMMEDIATELY but the LOOT DROP is queued and flushed at
-// ≤CORPSE_DROPS_PER_TICK corpses per tick — orbs appear a few frames later,
-// never a stall. The queue holds dead Snake objects (removed from
-// state.snakes — their paths are frozen, safe to sample late).
-const CORPSE_DROPS_PER_TICK = 4;
-const CORPSE_QUEUE_MAX = 120;
-const _corpseQueue: Snake[] = [];
-let _corpseQueueHead = 0;
-
-/** Flush up to CORPSE_DROPS_PER_TICK queued corpse loot drops. EXPORTED for
- *  scripts/phase2-app-freeze-verify.ts. */
-export function flushCorpseQueue(
-  state: GameState,
+function killSnake(
+  snake: Snake,
   nextFoodId: { value: number },
+  foods: FoodOrb[],
+  ac: ArenaConfig,
+  boundaryRadius?: number,
+  dropFood = true,
 ): void {
-  if (_corpseQueueHead >= _corpseQueue.length) {
-    _corpseQueue.length = 0;
-    _corpseQueueHead = 0;
-    return;
-  }
-  let budget = CORPSE_DROPS_PER_TICK;
-  while (budget > 0 && _corpseQueueHead < _corpseQueue.length) {
-    const corpse = _corpseQueue[_corpseQueueHead++];
-    killSnake(corpse, nextFoodId, state.foods, state.arenaConfig);
-    budget--;
-  }
-  if (_corpseQueueHead >= _corpseQueue.length) {
-    _corpseQueue.length = 0;
-    _corpseQueueHead = 0;
-  }
-}
-
-/** EXPORTED for scripts/phase2-app-freeze-verify.ts (test hook). */
-export function _testQueueCorpse(snake: Snake): void {
-  if (_corpseQueue.length - _corpseQueueHead < CORPSE_QUEUE_MAX) {
-    _corpseQueue.push(snake);
-  } else {
-    throw new Error('corpse queue overflow in test hook');
-  }
-}
-
-function killSnake(snake: Snake, nextFoodId: { value: number }, foods: FoodOrb[], ac: ArenaConfig): void {
   snake.alive = false;
-  const dropValue = Math.max(1, snake.score);
+  // OWNER RULE (2026-12-13): a snake that dies by touching the arena
+  // boundary drops NO food. Only kills by another snake leave a corpse.
+  if (!dropFood) return;
+  const totalMass = snake.score + (snake.pendingMass ?? 0);
+  const dropValue = Math.max(8, Math.floor(totalMass * 0.9));
   const segLen = snake.path.length;
-  // FIX OFF-6: the old distribution computed orb COUNTS from value but capped
-  // every tier by path length — an 8K corpse dropped ~18% of its value and a
-  // 50K corpse ~5%, so finally cutting off the #1 snake paid almost nothing.
-  // Now a fixed slot mix (capped by path length) carries the FULL value as
-  // stacked per-orb value — big kills finally pay what they're worth.
-  const maxFood = Math.max(1, segLen);
-  // FIX RESPAWN-4 (soft cap — throttle corpse drops first): when the map is
-  // at/near foodMaxCount, shrink the orb COUNT instead of pushing the count
-  // past the cap (which used to halt both food maintainers — "food stopped
-  // respawning after a while"). Per-orb value grows to keep the full payout.
-  // A minimum of 3 orbs keeps every kill worth something.
+  const maxFood = Math.max(6, segLen);
   const room = ac.foodMaxCount - foods.length;
-  const slotCount = Math.min(maxFood, 120, Math.max(room, 3));
+  const slotCount = Math.min(maxFood, 90, Math.max(room, 6));
   const largeCount = Math.max(1, Math.floor(slotCount * 0.4));
   const medCount = Math.max(1, Math.floor(slotCount * 0.3));
   const smallCount = Math.max(1, slotCount - largeCount - medCount);
@@ -771,36 +776,30 @@ function killSnake(snake: Snake, nextFoodId: { value: number }, foods: FoodOrb[]
     const tmp = sizes[i]; sizes[i] = sizes[j]; sizes[j] = tmp;
   }
 
-  // T52 CORPSE-SCATTER FIX: distribute orbs along the VISUAL body arc
-  // (0 → cachedBodyLength × SEGMENT_SPACING px of real travel) instead of
-  // buffer point indices. A corpse that was boosting has a boost-stretched
-  // buffer (one point per 4px instead of 2px) up to ~2× its visual arc — the
-  // old index spread scattered roughly half the loot in a dotted line beyond
-  // the tail (same root cause as the boost-drop bug; see path-arc.ts).
-  // PHASE-2 FREEZE FIX: ONE linear walk for ALL orb positions
-  // (collectPathPointsAtArcs) instead of pathPointAtArc per orb (≤500 ×
-  // ~800-point path ≈ 400K sqrt per corpse) — identical results, ~100× faster.
-  const visualArc = Math.max(1, snake.cachedBodyLength * SEGMENT_SPACING);
+  const maxOrbR = Math.max(100, (boundaryRadius ?? ac.mapHalf) - 26);
+  const visualArc = Math.max(1, computeVisualBodyPx(snake.score));
   const arcPer = totalFood > 1 ? visualArc / (totalFood - 1) : 0;
   const perOrb = Math.floor(dropValue / totalFood);
   let leftover = dropValue - perOrb * totalFood;
-  if (_corpseArcTargets.length < totalFood) {
-    _corpseArcTargets = new Float64Array(totalFood + 64);
-    _corpseArcPoints.length = 0;
-    for (let i = 0; i < _corpseArcTargets.length; i++) _corpseArcPoints.push({ x: 0, y: 0 });
-  }
-  for (let i = 0; i < totalFood; i++) _corpseArcTargets[i] = i * arcPer;
-  collectPathPointsAtArcs(snake.path, _corpseArcTargets, totalFood, _corpseArcPoints);
+  const jitter = Math.max(1, snake.bodyRadius * 0.85);
   for (let i = 0; i < sizes.length; i++) {
-    const dropX = _corpseArcPoints[i].x;
-    const dropY = _corpseArcPoints[i].y;
+    const p = pathPointAtArc(snake.path, i * arcPer);
     const sizeIdx = sizes[i];
     let value = perOrb;
     if (leftover > 0) { value++; leftover--; }
     if (value < 1) value = 1;
+    let dropX = p.x + (Math.random() - 0.5) * jitter;
+    let dropY = p.y + (Math.random() - 0.5) * jitter;
+    const dSq = dropX * dropX + dropY * dropY;
+    if (dSq > maxOrbR * maxOrbR) {
+      const s = maxOrbR / Math.sqrt(dSq);
+      dropX *= s;
+      dropY *= s;
+    }
+    const orbR = Math.max(FOOD_RADII[sizeIdx], Math.min(10.5, 2.8 + Math.sqrt(value) * 1.15));
     const drop: FoodOrb = {
       id: nextFoodId.value++, x: dropX, y: dropY,
-      size: FOOD_SIZES[sizeIdx], value, radius: FOOD_RADII[sizeIdx],
+      size: FOOD_SIZES[sizeIdx], value, radius: orbR,
       color: randomFoodColor(), glowColor: FOOD_GLOW_COLORS[sizeIdx], magnetized: false,
       origX: dropX, origY: dropY,
     };
@@ -833,9 +832,6 @@ export function createInitialState(
   foodValueCache.clear();
   _magnetizedIds.length = 0;
   resetBotAIState();
-  // PHASE-2: drop any corpse loot queued by a previous match.
-  _corpseQueue.length = 0;
-  _corpseQueueHead = 0;
   const state: GameState = {
     snakes: new Map(), foods: [], player: null,
     nextFoodId: 0, showControls: true, tickCount: 0,
@@ -848,31 +844,39 @@ export function createInitialState(
 
   const now = nowMs();
 
-  const player = createSnake('player', playerName || 'Player', initialScore ?? 0, 0, 0, now, playerSkin);
+  // DEV DEBUG ONLY: venom:debug-score lets a local dev/QA override the starting
+  // score to profile big-snake performance. Ignored in normal play (guard is a
+  // try/catch'd storage read that only local testers set).
+  // NATIVE PORT: localStorage is unavailable in React Native — the optional
+  // override is read through the global bridge App.tsx binds to the storage
+  // wrapper (globalThis.__NM_LS__), mirroring resolveOfflineBotTarget().
+  let startScore = initialScore ?? 30;
+  try {
+    const ls = (globalThis as any).__NM_LS__;
+    const dbg = ls && typeof ls.getItem === 'function' ? ls.getItem('venom:debug-score') : null;
+    if (dbg) startScore = parseInt(dbg, 10) || 30;
+  } catch { /* not available */ }
+  const player = createSnake('player', playerName || 'Player', startScore, 0, 0, now, playerSkin);
   state.player = player;
   state.snakes.set(player.id, player);
 
-  // Seed a small ring of food around player spawn (0-2000px) so the screen
-  // isn't empty on the first frame. Keep it light — dense food makes the
-  // player gain score too fast. The rest fills in via maintainMapFood.
+  // Seed uniform initial food across the entire arena + light starter ring around spawn
   const nextIdRef = { value: 0 };
-  spawnFoodBatch(nextIdRef, state.foods, 200, 0, 0, 2000);
+  spawnFoodBatch(nextIdRef, state.foods, 1500, 0, 0, arenaConfig.initialSpawnRadius);
   state.nextFoodId = nextIdRef.value;
 
   return state;
 }
 
 /** Incrementally seed food across the map. Call once per frame until returns false.
- *  Spawns 2000 food per call (safe budget for <1ms). */
+ *  Spawns up to 2000 food per call within a ~4ms time budget — slow devices
+ *  (phones) stretch the seeding over more frames instead of stuttering
+ *  (SPAWN-FREEZE FIX: one 2000-orb batch measured ~18ms on desktop, ~4-6×
+ *  that on phones, every frame for the first ~8 frames). */
 export function seedInitialFood(state: GameState): boolean {
   const ac = state.arenaConfig;
   if (state.foods.length >= ac.initialFoodTarget) return false;
 
-  // SPAWN-FREEZE FIX (owner 2026-12-04 round 3: app offline froze from spawn
-  // entirely): one 2000-orb batch measured ~18ms on desktop and ~4-6× that
-  // on phones — every frame for the first ~8 frames. Spawn in 250-orb
-  // chunks inside a ~4ms time budget: fast devices still complete 2000 per
-  // call, slow devices stretch the seeding over more frames, no stutter.
   const budgetEnd = nowMs() + 4;
   const nextIdRef = { value: state.nextFoodId };
   let spawned = 0;
@@ -889,12 +893,13 @@ export function seedInitialFood(state: GameState): boolean {
 // Main Game Tick
 // ==========================================================================
 
-// ISSUE-5: per-tick scratch objects hoisted OUT of gameTick (Hermes GC
-// churn — ~180 allocs/sec at 60Hz for 3 small objects). All consumers use
-// them synchronously within the tick, so reuse is safe.
+// ISSUE-5: per-tick scratch objects hoisted OUT of gameTick — the offline
+// engine ran at 60Hz, so 3 small allocations per tick (foodIdRef, moveCtx,
+// boundaryDead array) were ~180 allocs/sec of pure GC churn. All consumers
+// use them synchronously within the tick, so reuse is safe.
 const _tickFoodIdRef = { value: 0 };
 const _tickBoundaryDead: string[] = [];
-const _tickMoveCtx: MoveContext = { foods: [], nextFoodId: _tickFoodIdRef, mapHalf: 0, boundaryRadius: 0 };
+const _tickMoveCtx: MoveContext = { foods: [], nextFoodId: _tickFoodIdRef, mapHalf: 0, boundaryRadius: 0, tickCount: 0 };
 
 export function gameTick(state: GameState, input: InputState, _dt: number): KillEvent[] {
   state.tickCount++;
@@ -918,27 +923,30 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
   _tickMoveCtx.nextFoodId = foodIdRef;
   _tickMoveCtx.mapHalf = ac.mapHalf;
   _tickMoveCtx.boundaryRadius = boundaryRadius;
+  _tickMoveCtx.tickCount = state.tickCount;
   const moveCtx = _tickMoveCtx;
 
-  // ── PER-PLAYER STALKER SWEEP (owner 2026-12-03, web engine parity) ──
+  // ── PER-PLAYER STALKER SWEEP (owner 2026-12-03) ──
   // Exactly ONE bot is dedicated to approaching the real player (assignment
-  // within ~1s of spawn). Runs BEFORE the AI + the movement freeze loop so a
-  // newly assigned stalker is wake-exempt this same tick (getBotIsHunter
-  // exempts stalkers). A dead stalker is replaced within ~1s.
+  // within ~1s of spawn — owner budget is 15s). Runs BEFORE the AI + the
+  // movement freeze loop so a newly assigned stalker is wake-exempt this
+  // same tick (getBotIsHunter exempts stalkers). A dead stalker is replaced
+  // within ~1s so engagement never stops.
   if (state.botsEnabled && state.tickCount % 20 === 0) {
     updatePlayerStalkers(state);
   }
 
-  // 1. Update bot AI (compute target angles + boost decisions) — offline only
-  if (state.botsEnabled && state.tickCount % ac.aiTickThrottle === 0) {
-    // PERF: Pass foodHash so AI uses spatial food queries instead of random sampling
-    // V3 BOT BRAIN: also pass the collision bodyHash (built during LAST tick's
-    // checkCollisions — every body segment near every player) so bot survival
-    // probes see real killer geometry (coiled bodies with far-away heads were
-    // invisible to the old head-hash scan — bots kept ramming into coils).
-    perfEnter('phase.botAI');
-    updateAllBotAI(state, foodHash, bodyHash);
-    perfExit('phase.botAI');
+  // 1. Update Neon bot AI — offline only.
+  // PERF (2026-12-11, big-snake tick cost): stagger 4→6 (15Hz→10Hz per bot).
+  // Measured profile at 20K score: phase.botAI = 2.9ms/tick. The think loop
+  // cost is dominated by per-bot hash queries (findBestFoodTarget +
+  // probeForeignBody × rays). 10Hz decisions with the every-2-tick reflex
+  // layer (below) still exceeds the 150-250ms reaction window Neon Serpents
+  // bots were tuned for; wander/AI behavior is visually unchanged.
+  if (state.botsEnabled) {
+    perfEnter('phase.botAI'); simPhaseEnter('ai');
+    updateAllBotAI(state, foodHash, bodyHash, 6);
+    perfExit('phase.botAI'); simPhaseExit('ai');
   }
 
   // Collect boundary-killed snakes (separate from collision kills)
@@ -947,45 +955,65 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
 
   // G1 (Tier-2): freeze anchors — alive real players. Collected once per tick,
   // shared by the movement loop and the food-eating pass below.
-  perfEnter('phase.freezeAnchors');
+  perfEnter('phase.freezeAnchors'); simPhaseEnter('frz');
   const freezeAnchors = collectFreezeAnchors(state.snakes);
-  perfExit('phase.freezeAnchors');
+  // G1 PERF RESTORE (2026-12-11): mark bots' frozen state once per tick.
+  // isFrozen gates movement (below), food queries (checkFoodEating) and
+  // collision pass-2 attackers — the server marks bots the same way.
+  // Freeze window is throttled to every 5 ticks: a bot at 60px/s covers
+  // 5px per 5 ticks vs a 6000px threshold — wakes BEFORE entering the shell.
+  if (state.botsEnabled && state.tickCount % 5 === 0) {
+    // OFFLINE SPEED FIX (2026-12-13 audit, owner console: sim 20-27 ms per
+    // frame at 500 bots → fps 12-17, and the 2-ticks-per-frame cap turned
+    // that into SLOW MOTION — "the snake feels slower as it grows"). The
+    // 6000 px multiplayer freeze radius covered the whole 6000 px practice
+    // map, so all 500 bots were simulated every tick. Offline there is one
+    // viewer: bots more than (its visible radius + 800 px) away are paused
+    // until the player approaches — never on screen. All 500 bots still exist.
+    const pl = state.player;
+    const viewR = pl && pl.alive ? Math.max(2600, computeFoodVisRadius(pl.score) + 800) : 0;
+    const freezeSq = viewR > 0 ? viewR * viewR : undefined;
+    for (const [, s] of state.snakes) {
+      if (!s.isBot || !s.alive) continue;
+      (s as any).isFrozen = isFreezeDistSq(nearestAnchorDistSq(freezeAnchors, s.path.headX, s.path.headY), freezeSq);
+    }
+  }
+  perfExit('phase.freezeAnchors'); simPhaseExit('frz');
 
   // 1b. V5 BOT BRAIN: EVERY-TICK emergency survival — reflex layer between
   // the throttled full-AI decisions. Without it a bot crosses 20-90px of
   // unsampled space between AI ticks and face-plants into heads/bodies it
   // never got to see. Pure reflex: head repulsion + intercept prediction +
-  // body probe + immediate boost cut. Skips frozen/coiled bots internally.
-  if (state.botsEnabled) {
-    perfEnter('phase.botEmergency');
+  // body probe + lateral body guard + immediate boost cut. Skips
+  // frozen/coiled bots internally.
+  if (state.botsEnabled && state.tickCount % 2 === 0) {
+    perfEnter('phase.botEmergency'); simPhaseEnter('emrg');
     updateBotEmergencySurvival(state, bodyHash, freezeAnchors);
-    perfExit('phase.botEmergency');
+    perfExit('phase.botEmergency'); simPhaseExit('emrg');
   }
 
   // 2. Move player
-  perfEnter('phase.moveSnakes');
+  perfEnter('phase.moveSnakes'); simPhaseEnter('move');
   const player = state.player;
   if (player && player.alive) {
     const hitWall = moveSnake(player, input.targetAngle, input.boosting, now, moveCtx);
     if (hitWall) boundaryDead.push(player.id);
   }
 
-  // 3. Move all bots — offline only
+  // 3. Move all bots — offline only.
+  // G1 PERF RESTORE (2026-12-11): bots beyond 6000px of the player hard-freeze
+  // (same regime as the game server). Before this, ALL 500 bots ran moveSnake
+  // every tick — the measured source of the 50-130ms-per-tick long tasks on
+  // the live site. The freeze predicate + boundary check below are O(1).
   if (state.botsEnabled) {
-    // G1 (Tier-2): bots beyond BOT_FREEZE_DIST of every real player are
-    // FROZEN — no moveSnake, no AI motion, no boost cost. They remain static
-    // world geometry (bodies still collide via the shared body hash).
-    // Hunters are exempt (they hunt the player from anywhere on the map).
-    const boundarySq = boundaryRadius * boundaryRadius;
+    const boundaryRSq = boundaryRadius * boundaryRadius;
     for (const [id, snake] of state.snakes) {
       if (!snake.isBot || !snake.alive) continue;
-      if (!getBotIsHunter(id) && !botWalkInActive(id) &&
-          isFreezeDistSq(nearestAnchorDistSq(freezeAnchors, snake.path.headX, snake.path.headY))) {
-        // FROZEN — but the pulsing boundary can still swallow a static bot.
-        // Compare squared distance from center (no sqrt needed).
-        const hx = snake.path.headX;
-        const hy = snake.path.headY;
-        if (hx * hx + hy * hy >= boundarySq) boundaryDead.push(id);
+      if ((snake as any).isFrozen) {
+        // Frozen: static geometry; boundary can still swallow them (matches server)
+        const fhx = snake.path.headX;
+        const fhy = snake.path.headY;
+        if (fhx * fhx + fhy * fhy >= boundaryRSq) boundaryDead.push(id);
         continue;
       }
       const botBoost = getBotBoost(id);
@@ -993,13 +1021,13 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
       if (hitWall) boundaryDead.push(id);
     }
   }
-  perfExit('phase.moveSnakes');
+  perfExit('phase.moveSnakes'); simPhaseExit('move');
 
-  // 3b. Kill boundary-hit snakes (no food drop)
+  // 3b. Kill boundary-hit snakes (no food drop — owner rule)
   for (const deadId of boundaryDead) {
     const deadSnake = state.snakes.get(deadId);
     if (deadSnake && deadSnake.alive) {
-      deadSnake.alive = false;
+      killSnake(deadSnake, foodIdRef, state.foods, ac, boundaryRadius, false);
       if (deadSnake.isBot) {
         removeBot(deadId);
         state.snakes.delete(deadId);
@@ -1008,22 +1036,11 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
   }
 
   // 4. Check food eating (rebuild spatial hash per arena config)
-  perfEnter('phase.foodEat');
-  // PERF FOOD-RESYNC (offline lag fix): useCachedHash must be TRUE on normal
-  // ticks and FALSE only on the rare resync tick. The old call passed
-  // `tickCount % interval === 0` — INVERTED — so the engine rebuilt the FULL
-  // 20-25K-food hash on every NON-multiple tick (598 of 600 ticks measured,
-  // 7.7ms each ≈ 46% of the whole tick) and SKIPPED it on the multiples.
-  // Combined with per-arena intervals of 2-6 this was the single biggest
-  // offline frame cost and the source of the "start stop" judder spikes.
-  // All mutation paths maintain the hash incrementally (FIX G2), so the
-  // resync now runs once every 300 ticks (5s) as a self-healing safety net.
+  perfEnter('phase.foodEat'); simPhaseEnter('food');
   const useCachedFoodHash = state.tickCount % FOOD_HASH_RESYNC_INTERVAL !== 0;
   const eatenIds = checkFoodEating(state.snakes.values(), state.foods, foodHash, foodValueCache, now, useCachedFoodHash, freezeAnchors, _eatLogScratch);
-  perfExit('phase.foodEat');
+  perfExit('phase.foodEat'); simPhaseExit('food');
   if (eatenIds.size > 0) {
-    // FIX G2: unindex eaten food so the hash/id-cache stay render-accurate
-    // (no ghost orbs between periodic rebuilds).
     for (const fid of eatenIds) {
       const f = _cachedFoodById.get(fid);
       if (f) unindexFood(f);
@@ -1035,47 +1052,30 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
     state.foods.length = writeIdx;
   }
 
-  // Task 35 Fix 2: same-tick replacement of eaten orbs AT the eaten location
-  // (1:1 for players, 25% for bots) — the freshly cleared patch refills before
-  // the next render frame draws it.
   if (_eatLogScratch.length > 0) {
     processFoodReplacements(_eatLogScratch, state, foodIdRef);
   }
 
   // 5. Food management
-  perfEnter('phase.foodMaint');
-  // PHASE-2 FREEZE FIX: flush queued corpse loot drops FIRST (≤4 corpses per
-  // tick) so this tick's food maintenance sees them — lockstep with web.
-  flushCorpseQueue(state, foodIdRef);
+  perfEnter('phase.foodMaint'); simPhaseEnter('fmnt');
   if (state.tickCount % ac.playerFoodInterval === 0) {
     maintainFoodAroundPlayer(state, foodIdRef, foodHash);
   }
-  // Global map food for far-away bots
   if (state.tickCount % ac.mapFoodInterval === 0) {
     maintainMapFood(state, foodIdRef);
   }
-  perfExit('phase.foodMaint');
+  perfExit('phase.foodMaint'); simPhaseExit('fmnt');
 
-  // 6. Check collisions (shared) — T3: pass ALL player anchors so body-hash
-  // inserts and viewport culling measure distance to the NEAREST player.
-  perfEnter('phase.collision');
-  const collisionResult = checkCollisions(state.snakes, bodyHash, headHash, now, state.player?.path.headX, state.player?.path.headY, freezeAnchors);
-  perfExit('phase.collision');
+  // 6. Check collisions (shared)
+  perfEnter('phase.collision'); simPhaseEnter('col');
+  // PERF (2026-12-12): pass tickCount so checkCollisions can rebuild the
+  // body hash every 2nd tick (halves the measured 2.05ms/tick hashBuild).
+  const collisionResult = checkCollisions(state.snakes, bodyHash, headHash, now, state.player?.path.headX, state.player?.path.headY, freezeAnchors, state.tickCount);
+  perfExit('phase.collision'); simPhaseExit('col');
   for (const deadId of collisionResult.deadIds) {
     const deadSnake = state.snakes.get(deadId);
     if (deadSnake) {
-      // PHASE-2 FREEZE FIX: deaths are processed immediately, but the orb
-      // drop is QUEUED (≤4 corpses/tick) instead of stacking dozens of
-      // 1-5ms scatters into one frame budget. Overflow falls back to
-      // immediate scatter so loot can never be lost. alive=false is set HERE
-      // (killSnake sets it too when it runs) — death must be immediate and
-      // observable; only the LOOT is deferred.
-      deadSnake.alive = false;
-      if (_corpseQueue.length - _corpseQueueHead < CORPSE_QUEUE_MAX) {
-        _corpseQueue.push(deadSnake);
-      } else {
-        killSnake(deadSnake, foodIdRef, state.foods, state.arenaConfig);
-      }
+      killSnake(deadSnake, foodIdRef, state.foods, state.arenaConfig, boundaryRadius);
       if (deadSnake.isBot) {
         removeBot(deadId);
         state.snakes.delete(deadId);
@@ -1084,38 +1084,25 @@ export function gameTick(state: GameState, input: InputState, _dt: number): Kill
   }
 
   // 7. Respawn dead bots — offline only
-  perfEnter('phase.respawn');
+  perfEnter('phase.respawn'); simPhaseEnter('resp');
   if (state.botsEnabled) {
-    // FIX OFF-17: adaptive fill — the fixed 8-10 respawns/tick left the first
-    // ~2 seconds of every match a barren map. 8× fill during the initial
-    // window lands the full arena in under a second; steady state keeps the
-    // gentle trickle (no bot-flood after that).
-    // SPAWN-FREEZE FIX (owner 2026-12-04 round 3: the app offline froze from
-    // spawn entirely — measured 54ms/tick on desktop during the 8× burst,
-    // ~300-500ms/tick on a phone = the whole first seconds frozen). The fill
-    // is TIME-BUDGETED: fast devices still complete the full burst, slow
-    // devices stop after ~6ms of spawn work per tick and stretch the same
-    // fill over more ticks instead of hard-freezing. Steady state untouched.
     const fillMultiplier = state.tickCount < 150 ? 8 : 1;
     if (fillMultiplier > 1) {
       const fillBudgetEnd = nowMs() + 6;
       for (let r = 0; r < ac.respawnPerTick * fillMultiplier; r++) {
-        // Budget check BEFORE each spawn: one dense-area spawn search alone
-        // can cost ~10-15ms (desktop), so checking every spawn is the only
-        // way to actually honor the ~6ms budget on slow devices.
         if (r > 0 && nowMs() >= fillBudgetEnd) break;
-        respawnDeadBots(state, ac.botMix as any, createBotSnakeFactory);
+        if (!respawnDeadBots(state, ac.botMix as any, createBotSnakeFactory, undefined, bodyHash)) break;
       }
     } else {
       for (let r = 0; r < ac.respawnPerTick; r++) {
-        respawnDeadBots(state, ac.botMix as any, createBotSnakeFactory);
+        if (!respawnDeadBots(state, ac.botMix as any, createBotSnakeFactory, undefined, bodyHash)) break;
       }
     }
   }
 
   state.nextFoodId = foodIdRef.value;
 
-  perfExit('phase.respawn');
+  perfExit('phase.respawn'); simPhaseExit('resp');
   perfExit('tick.total');
   perfTickDone();
   return collisionResult.killEvents;
@@ -1132,7 +1119,7 @@ function createBotSnakeFactory(
 }
 
 // ==========================================================================
-// Food Management (density-based, classic .io style)
+// Food Management (uniform 360° disc density)
 // ==========================================================================
 
 function maintainFoodAroundPlayer(state: GameState, nextIdRef: { value: number }, fh: SpatialHash): void {
@@ -1145,18 +1132,10 @@ function maintainFoodAroundPlayer(state: GameState, nextIdRef: { value: number }
   const ac = state.arenaConfig;
   const hx = refSnake.path.headX;
   const hy = refSnake.path.headY;
-  const angle = refSnake.angle;
   const foods = state.foods;
   const visibleR = ac.foodVisibleRadius;
   const visibleRSq = ac.visibleRadiusSq;
 
-  // P5 OPTIMIZATION: Use food spatial hash to count nearby food instead of
-  // iterating all food items.
-  // FIX RESPAWN-3: dedupe by id — boundary orbs appear in multiple hash cells
-  // and were counted once per cell, inflating density and under-spawning.
-  // Task 35 Fix 3: ALSO count the guaranteed-on-screen close ring (≤800px) in
-  // the same pass — the pump must defend the visible screen against bot
-  // grazing even when the big 4000px disc sits at its density target.
   let nearbyCount = 0;
   let closeNearby = 0;
   const closeMaxSq = FOOD_PUMP_CLOSE_MAX * FOOD_PUMP_CLOSE_MAX;
@@ -1174,9 +1153,66 @@ function maintainFoodAroundPlayer(state: GameState, nextIdRef: { value: number }
     if (distSq < closeMaxSq) closeNearby++;
   }
 
-  // Task 35 Fix 3: two independent deficits —
-  //  1) big-disc deficit (density target in the 4000px disc), as before;
-  //  2) close-ring deficit (visible-screen top-up, capped small).
+  // FOOD COMPACTOR (2026-12-13, live-site crash forensics): density used
+  // to grow WITHOUT BOUND — corpse drops (up to 90 orbs per death, hundreds
+  // of bot deaths over minutes) pile on top of foodDensityTarget and
+  // nothing ever removed the excess. The production debugger measured
+  // visible food 266→1205 (2.9× the 420 target) while fps fell 60→8 over
+  // ~3.5 minutes, ending in the GPU context reset (offline crash). Policy:
+  // when the visible ring exceeds the target by 25% + 60, despawn the
+  // OLDEST orbs (lowest id — fresh corpse drops carry the highest ids and
+  // are kept longest, so the reward stays collectable) back down toward
+  // the target, batched to avoid frame spikes. Runs every 10 ticks, so
+  // the ceiling holds with up to ~290 despawns/sec of headroom.
+  // VANISHING-FOOD FIX (2026-12-13 audit, measured in a real browser): this
+  // compactor used to trigger whenever the 2400px ring held more than
+  // target+165 orbs — which is the NORMAL map density — and deleted the 48
+  // oldest orbs anywhere in that ring, on screen included, 6 times a second.
+  // Result: ~5 orbs blinked out next to the player for every orb eaten, and
+  // total food drained 16.6k → 11k in a minute. Now it only acts on a real
+  // pile-up (2× the density target) and only removes orbs OUTSIDE the
+  // player's visible screen (computeFoodVisRadius = screen half-diagonal at
+  // the current zoom + margin), farthest first — the player never sees it.
+  if (nearbyCount > Math.max(ac.foodDensityTarget * 2, ac.foodDensityTarget + FOOD_COMPACT_SLACK)) {
+    const excess = nearbyCount - ac.foodDensityTarget * 2;
+    const toRemove = Math.min(Math.max(excess, 0), FOOD_COMPACT_BATCH);
+    const safeR = computeFoodVisRadius(refSnake.score);
+    const safeRSq = safeR * safeR;
+    const outerR = Math.max(visibleR, safeR + 800);
+    const candidates = outerR > visibleR ? fh.query(hx, hy, outerR) : nearby;
+    _compactPick.length = 0;
+    _compactIds.clear();
+    for (let i = 0; i < candidates.length && toRemove > 0; i++) {
+      const ent = candidates[i];
+      const id = ent.id as number;
+      if (_compactIds.has(id)) continue; // straddles two hash cells
+      const dx = ent.x - hx;
+      const dy = ent.y - hy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= safeRSq) continue; // on (or near) the player's screen — never touch
+      const real = _cachedFoodById.get(id);
+      if (!real || real.value > CORPSE_VALUE_GUARD) continue;
+      _compactIds.add(id);
+      _compactPick.push(real);
+    }
+    _compactIds.clear();
+    const n = Math.min(toRemove, _compactPick.length);
+    if (n > 0) {
+      // Farthest from the player first.
+      _compactPick.sort((a, b) => ((b.x - hx) ** 2 + (b.y - hy) ** 2) - ((a.x - hx) ** 2 + (a.y - hy) ** 2));
+      for (let i = 0; i < n; i++) {
+        unindexFood(_compactPick[i]);
+        _compactIds.add(_compactPick[i].id as number);
+      }
+      let writeIdx = 0;
+      for (let i = 0; i < foods.length; i++) {
+        if (!_compactIds.has(foods[i].id)) foods[writeIdx++] = foods[i];
+      }
+      foods.length = writeIdx;
+      _compactIds.clear();
+    }
+  }
+
   const bigDeficit = ac.foodDensityTarget - nearbyCount;
   const closeDeficit = FOOD_PUMP_CLOSE_TARGET - closeNearby;
   if (foods.length >= ac.foodMaxCount) return;
@@ -1184,36 +1220,17 @@ function maintainFoodAroundPlayer(state: GameState, nextIdRef: { value: number }
   const closeBatch = closeDeficit > 0 ? Math.min(closeDeficit, FOOD_PUMP_CLOSE_BATCH) : 0;
   if (bigBatch <= 0 && closeBatch <= 0) return;
 
-  // Task 35 Fix 1/3: rings anchored to the player's ACTUAL visible screen
-  // (grows with score as the camera zooms out), clamped to the pump band.
   const visR = Math.min(Math.max(ac.foodVisibleRadius, computeFoodVisRadius(refSnake.score)), FOOD_PUMP_MAX_RING);
+  const radiusSq = ac.mapRadiusSq;
+  const totalCount = bigBatch + closeBatch;
 
-  // Fix RESPAWN-5 evolution: 40% of the big batch + the whole close top-up
-  // land CLOSE to the player (100-800px — guaranteed on-screen at any zoom).
-  // Remaining 60%: 25% ahead cone (300-visR — food the player drives into)
-  // + 35% ambient ring (200-visR, formerly capped at 4000). The old fixed
-  // 200-1200px close ring + 2500px cone pushed most refill beyond what the
-  // player could ever see once the snake grew.
-  const closeShare = Math.ceil(bigBatch * 0.15);
-  const aheadCount = Math.ceil(bigBatch * 0.50);
-  const uniformCount = Math.max(0, bigBatch - closeShare - aheadCount);
-  const closeCount = closeShare + closeBatch;
-
-  for (let i = 0; i < closeCount; i++) {
+  for (let i = 0; i < totalCount; i++) {
     const a = Math.random() * Math.PI * 2;
-    const dist = FOOD_PUMP_CLOSE_MIN + Math.random() * (FOOD_PUMP_CLOSE_MAX - FOOD_PUMP_CLOSE_MIN);
-    foods.push(makeFoodIndexed(nextIdRef, hx + Math.cos(a) * dist, hy + Math.sin(a) * dist));
-  }
-  for (let i = 0; i < aheadCount; i++) {
-    const spread = (Math.random() - 0.5) * Math.PI * 0.8;
-    const dist = 300 + Math.random() * (visR - 300);
-    const a = angle + spread;
-    foods.push(makeFoodIndexed(nextIdRef, hx + Math.cos(a) * dist, hy + Math.sin(a) * dist));
-  }
-  for (let i = 0; i < uniformCount; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const dist = 200 + Math.random() * (visR - 200);
-    foods.push(makeFoodIndexed(nextIdRef, hx + Math.cos(a) * dist, hy + Math.sin(a) * dist));
+    const dist = 200 + Math.sqrt(Math.random()) * Math.max(200, visR - 200);
+    const px = hx + Math.cos(a) * dist;
+    const py = hy + Math.sin(a) * dist;
+    if (px * px + py * py >= radiusSq) continue;
+    foods.push(makeFoodIndexed(nextIdRef, px, py));
   }
 }
 

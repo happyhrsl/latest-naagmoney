@@ -26,10 +26,8 @@ import {
 // so the server can size each player's food snapshot radius to their real
 // viewport. The bracket constant (200) also moved to config.ts.
 
-// PHASE-3 JITTER FIX: dt-scaled exponential zoom smoothing time constant
-// (~63% of the remaining distance per 250ms — settles in ~0.75s, identical
-// at 60/90/120Hz). Lockstep with venom-arena-client camera.ts.
-const ZOOM_TAU_MS = 250;
+/** Deadzone for zoom snap — eliminates residual sub-pixel drift. */
+const ZOOM_DEADZONE = 0.005;
 
 /** P0 + P2: Update camera using interpolated head position.
  *  camera.x/y = prevHead + (currentHead - prevHead) * alpha
@@ -37,8 +35,8 @@ const ZOOM_TAU_MS = 250;
  *  alpha = accumulator / tickMs = how far we are toward the next tick.
  *  Result: camera moves smoothly on every render frame. */
 export function updateCameraInterpolated(
-  camera: Camera, snake: Snake, _canvasWidth: number, _canvasHeight: number, alpha: number,
-  smoothFilterMs?: number, frameElapsedMs?: number,
+  camera: Camera, snake: Snake, canvasWidth: number, canvasHeight: number, alpha: number,
+  _smoothFilterMs?: number, _frameElapsedMs?: number,
 ): void {
   if (snake.path.length === 0) return;
 
@@ -50,23 +48,20 @@ export function updateCameraInterpolated(
   const targetX = safePrevX + (curX - safePrevX) * alpha;
   const targetY = safePrevY + (curY - safePrevY) * alpha;
 
-  // Direct follow — the alpha interpolation IS the smoothing for the player
-  // (prevHead = previous snapshot's head → smooth glide between snapshots).
-  // No camera lerp (the 0.35 lerp caused "start stop" lag for the player).
+  // Smooth Neon Serpents camera follow paired with tick interpolation
   camera.x = targetX;
   camera.y = targetY;
 
-  // Zoom: quantized + lerped (target from the SHARED config helper — same
-  // formula the server uses for food visibility sizing; see Task 35 Fix 1).
-  // PHASE-3 JITTER FIX (web parity): dt-scaled exponential zoom smoothing —
-  // no deadzone snap, no 0.001 quantize (both produced device-dependent
-  // micro-steps at screen scale). frameElapsedMs is the real frame delta;
-  // without it assume 60Hz.
-  const targetZoom = computeCameraZoomForScore(snake.score);
+  // Neon Serpents viewport-scaled zoom: clamp(min(W,H)/760, 0.55, 1.25) / (1 + sqrt(m)/50)
+  const targetZoom = computeCameraZoomForScore(snake.score, canvasWidth, canvasHeight);
+
   const zoomDelta = targetZoom - camera.zoom;
-  const dtMs = frameElapsedMs !== undefined && frameElapsedMs > 0 ? Math.min(frameElapsedMs, 100) : 1000 / 60;
-  const kZoom = 1 - Math.exp(-dtMs / ZOOM_TAU_MS);
-  camera.zoom += zoomDelta * kZoom;
+  if (Math.abs(zoomDelta) < ZOOM_DEADZONE) {
+    camera.zoom = targetZoom;
+  } else {
+    camera.zoom += zoomDelta * CAMERA_ZOOM_LERP;
+  }
+  camera.zoom = Math.round(camera.zoom * 1000) / 1000;
 }
 
 /** Compute the viewport bounds in world coordinates for culling */

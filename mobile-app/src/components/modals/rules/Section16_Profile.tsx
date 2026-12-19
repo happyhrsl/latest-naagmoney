@@ -108,7 +108,7 @@ export function Section16_Profile() {
               <S>Level & XP:</S> Current level and an XP bar showing progress within the current level (X / 200 XP — identical to the lobby header)
             </>,
             <>
-              <S>Chips:</S> Banked wallet balance and current buy-in arena tier
+              <S>Chips:</S> Banked wallet balance and current Arena Entry arena tier
             </>,
             <>
               <S>K/D Ratio:</S> Lifetime real-player kills (bot eliminations don't count), deaths, and kill/death ratio

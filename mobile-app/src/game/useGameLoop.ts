@@ -19,13 +19,15 @@ import type { MutableRefObject } from 'react';
 import type { SkPicture, SkiaPictureView } from '@shopify/react-native-skia';
 import { nowMs } from '@/lib/game/protocol';
 import { RemoteSnakeManager } from '@/lib/game/remote-snake-manager';
-import { createCamera, updateCameraInterpolated, type CamTransform } from '@/lib/game/camera';
+import { createCamera, updateCameraInterpolated, getViewport, type CamTransform } from '@/lib/game/camera';
+import { OnlineFoodPredictor } from '@/lib/game/online-food-predict';
 import type { Camera } from '@/lib/game/types';
 import type { GameSnapshot, GameSocket, GameSocketState } from '@/lib/game/game-socket';
 import { swapPictureOnSurface } from '@/lib/game/touch-input';
 import { SkiaWorldRenderer, loadRendererFonts, type RenderFonts } from './SkiaWorldRenderer';
 import { ensureSkiaTypefaces, onSkiaTypefacesReady } from './skia-web-typefaces';
-import { SERVER_TICK_MS, BOOST_MIN_SCORE } from '@/lib/game/config';
+import { SERVER_TICK_MS } from '@/lib/game/config';
+import { readAutoPerfLevel, setAutoPerfLevel } from '@/lib/settings';
 
 export interface GameLoopInput {
   angle: number;
@@ -46,7 +48,7 @@ export interface UseGameLoopOptions {
    *  this effect's dep array (identity churn used to cancel + recreate the
    *  whole RAF loop on every opponent progress broadcast). */
   getExtractProgressMap?: () => Map<string, number> | undefined;
-  /** Arena buy-in (web renderHUD parity — gates the minimap CARRIED CHIPS box). */
+  /** Arena Entry (web renderHUD parity — gates the minimap CARRIED CHIPS box). */
   buyIn?: number;
   onFrame?: (info: {
     camera: Camera;
@@ -104,6 +106,62 @@ export function useGameLoop(opts: UseGameLoopOptions): UseGameLoopResult {
   const lastInputRef = useRef({ angle: 0, boost: false, seq: 0, at: 0 });
   const rafRef = useRef(0);
   const sizeRef = useRef({ width: 390, height: 844 });
+  // ── AUTO-PERF WATCHDOG (2026-12-14) ── see settings.setAutoPerfLevel. When a
+  // device can't hold ~40fps the loop degrades itself (level 1: no fancy
+  // passes → settings.effectivePerfMode(); level 2: alternate-frame 30fps
+  // render throttle). Input send rides the rendered frame (30Hz ≥ web's 20Hz
+  // gate). Recovery needs 2 consecutive GOOD windows (hysteresis, no bounce).
+  const fwLastTRef = useRef(0);
+  const fwAccumRef = useRef(0);
+  const fwFramesRef = useRef(0);
+  const fwGoodWindowsRef = useRef(0);
+  const fwSkipRef = useRef(false);
+  /** Watchdog gate — true only when the SELF snake exists in the snapshot
+   *  (real gameplay). The join/spectate burst streams room snapshots before
+   *  the player spawns: software-rasterized devices render that burst at
+   *  <38fps and the watchdog wrongly degraded healthy devices to 30fps
+   *  BEFORE the first playable frame (observed live). */
+  const perfGateRef = useRef(false);
+  /** Accumulate frame cost — called ONLY on frames that actually render a
+   *  picture. During the "Connecting to server" phase the loop spins at rAF
+   *  cadence with heavy boot JS and NO snapshot: counting those gaps wrongly
+   *  escalated the watchdog to 30fps before the first real frame (observed:
+   *  both [perf] levels fired during join on a healthy device). */
+  const runWatchdog = (t: number) => {
+    const last = fwLastTRef.current;
+    fwLastTRef.current = t;
+    if (last <= 0) return;
+    const dt = t - last;
+    if (dt <= 0 || dt > 500) return; // tab-switch gap — not a render stall
+    fwAccumRef.current += dt;
+    fwFramesRef.current++;
+    if (fwAccumRef.current < 2000 || fwFramesRef.current < 30) return;
+    const avg = fwAccumRef.current / fwFramesRef.current; // ms/frame
+    fwAccumRef.current = 0;
+    fwFramesRef.current = 0;
+    const level = readAutoPerfLevel();
+    if (avg > 26 && level < 2) {
+      const next = (level + 1) as 0 | 1 | 2;
+      setAutoPerfLevel(next);
+      fwGoodWindowsRef.current = 0;
+      fwSkipRef.current = false;
+      if (next === 2) console.info('[perf] device below 38fps — auto: fancy passes off + 30fps cap');
+      else console.info('[perf] device below 38fps — auto: fancy passes off');
+    } else if (level === 1 && avg < 17) {
+      // Recovery ONLY from level 1 (level 1 renders every frame, so avg is
+      // the true frame cost). Level 2 is sticky for the session — its dt
+      // cadence is rAF-paced (~16ms) regardless of render cost, so a dt rule
+      // there would oscillate. Session restart resets it.
+      fwGoodWindowsRef.current++;
+      if (fwGoodWindowsRef.current >= 2) {
+        setAutoPerfLevel(0);
+        fwGoodWindowsRef.current = 0;
+        console.info('[perf] headroom restored — full quality restored');
+      }
+    } else if (avg >= 17) {
+      fwGoodWindowsRef.current = 0;
+    }
+  };
   /** B8: previous frame timestamp for the real demo-FX dt. */
   const lastFrameMsRef = useRef(0);
   // PHASE-3: frame delta for the dt-scaled camera zoom smoothing (updated at
@@ -171,8 +229,6 @@ export function useGameLoop(opts: UseGameLoopOptions): UseGameLoopResult {
 
   // Snapshot ingestion (outside the RAF loop — manager dedupes by tick)
   const lastIngestTickRef = useRef(0);
-  // SELF-PREDICTION: last frame's nowMs() for the predictor's real dt.
-  const lastStepFrameRef = useRef(0);
   const ingestRef = useRef<(snap: GameSnapshot) => void>(() => {});
   ingestRef.current = (snap: GameSnapshot) => {
     if (!managerRef.current) return;
@@ -188,28 +244,41 @@ export function useGameLoop(opts: UseGameLoopOptions): UseGameLoopResult {
   };
 
   useEffect(() => {
+    // INSTANT-EAT FIX (web OnlineSnakeGame.tsx:1061): one OnlineFoodPredictor
+    // per loop mount — its hidden/pull state persists across frames; the
+    // effect re-run (arena change / reconnect) resets it.
+    const foodPredictor = new OnlineFoodPredictor();
+
     const loop = () => {
+      // AUTO-PERF: measure only frames that render REAL gameplay (self snake
+      // alive — previous frame's gate). Lobby/connecting/spectate bursts must
+      // not count (see perfGateRef doc).
+      if (perfGateRef.current) runWatchdog(nowMs());
+      // LEVEL 2 — render throttle: skip the heavy half of every other frame.
+      // Cheap per-frame work (snapshot ingest below dedupes by tick, camera
+      // playout advances) still runs at 60Hz so interpolation stays fresh;
+      // picture build + picture swap + input send ride the rendered frame.
+      if (readAutoPerfLevel() >= 2) {
+        fwSkipRef.current = !fwSkipRef.current;
+        if (fwSkipRef.current) {
+          rafRef.current = requestAnimationFrame(loop);
+          return;
+        }
+      }
       const manager = managerRef.current;
       if (manager) {
         const snap = opts.socket.snapshot;
-        // ── SELF-PREDICTION STEP (app port of web 473acd38, definitive
-        // online-turn fix) — BEFORE ingest so the reconcile measures the
-        // prediction against the fully-stepped state. Input is applied THIS
-        // frame (offline-identical instant steering). ──
-        const stepNowMs = nowMs();
-        const stepDtMs = lastStepFrameRef.current > 0
-          ? Math.min(Math.max(stepNowMs - lastStepFrameRef.current, 0), 100)
-          : 1000 / 60;
-        lastStepFrameRef.current = stepNowMs;
-        const ctlPre = opts.controlRef.current;
-        const boostGate = ctlPre.boost && (snap?.playerScore ?? 0) >= BOOST_MIN_SCORE;
-        manager.stepSelf(stepNowMs, ctlPre.angle, boostGate, stepDtMs);
+        // Snapshot ingestion (manager dedupes by tick). The SELF snake is
+        // rendered from the same snapshot-interpolation path as every other
+        // snake — the web DELETED client-side self prediction
+        // (own-snake-predict.ts removed in 474213f; SelfPredictor retired).
         if (snap) ingestRef.current(snap);
 
         const alpha = manager.getPlayerAlpha();
         const player = manager.getPlayerSnakeId()
           ? manager.buildSnakeAdapter(manager.getPlayerSnakeId()!)
           : null;
+        perfGateRef.current = player != null;
 
         // Camera follows the player's interpolated head. Web parity
         // (OnlineSnakeGame.tsx:1246-1260): when the player snake is gone
@@ -296,8 +365,27 @@ export function useGameLoop(opts: UseGameLoopOptions): UseGameLoopResult {
           extras.buyIn = opts.buyIn;
           extras.steerViz = opts.getSteerViz?.();
 
+          // PERF (web OnlineSnakeGame.tsx:1349-1356): pass viewport cull
+          // bounds — without them the manager builds Hermite adapters for
+          // ALL tracked snakes every frame while the render loop culled
+          // most of them right after. The camera was updated THIS frame
+          // (one step fresher than web's pre-camera bounds); the cull
+          // margin inside buildGameState absorbs any delta.
+          const cullRect = getViewport(
+            cameraRef.current,
+            sizeRef.current.width,
+            sizeRef.current.height,
+          );
+          const gameState = manager.buildGameState(snap, arenaCfgRef.current, cullRect);
+          // INSTANT-EAT FIX (web OnlineSnakeGame.tsx:1357-1363): hide/pull
+          // orbs the moment a visible head reaches them instead of waiting
+          // for the server's eat message (measured 200-1100 ms late on
+          // localhost). Display only — score and chips stay server-
+          // authoritative. NO selfOverride: the self snake is drawn from
+          // server state (web parity).
+          foodPredictor.apply(gameState.foods, gameState.snakes, nowMs());
           const pic = renderer.buildFrame(
-            manager.buildGameState(snap, arenaCfgRef.current),
+            gameState,
             snap.boundaryRadius ?? 0,
             cameraRef.current,
             sizeRef.current.width,

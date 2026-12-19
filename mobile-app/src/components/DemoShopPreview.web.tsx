@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useMemo, useRef } from 'react';
+import { createElement } from 'react';
 import { SNAKE_RADIUS, CAMERA_BASE_ZOOM } from '@/lib/game/config';
 import { getDemoSkin } from '@/lib/game/web-demo/demo-skins';
 import type { DemoSkinDef } from '@/lib/game/web-demo/demo-skins';
@@ -28,6 +29,8 @@ import {
 } from '@/lib/game/web-demo/demo-renderer';
 import type { DemoSim, DemoFxState } from '@/lib/game/web-demo/demo-renderer';
 import { drawResponsiveEyes } from '@/lib/game/web-demo/responsive-eyes';
+import { isNeonSkinId, getNeonSkin } from '@/lib/game/neon-serpents';
+import { NeonSkinPreviewCanvas } from '@/components/ShopSnakePreview.web';
 
 const MAX_DPR = 2;
 
@@ -123,6 +126,15 @@ export function DemoShopPreview({
       if (io) io.disconnect();
     };
   }, [def, segCount, skinId]);
+
+  // NEON SERPENTS: neon catalog ids (ns-* / nsx-*) are not demo skins — route
+  // them through the faithful neon pipeline (S2). Defensive: the shop's
+  // LivePreviewBox / ShopSnakePreview normally intercept neon ids before
+  // this component, so this branch only fires on direct neon usage.
+  if (!def && skinId && isNeonSkinId(skinId)) {
+    const neonSkin = getNeonSkin(skinId);
+    if (neonSkin) return createElement(NeonSkinPreviewCanvas, { skin: neonSkin });
+  }
 
   if (!def) return null;
   // CSS sizing matches the website card canvas: full card width, 80px tall.

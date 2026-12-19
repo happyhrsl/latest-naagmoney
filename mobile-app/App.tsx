@@ -45,7 +45,7 @@ void ensureSkiaTypefaces();
 // stale cached bundle can never be mistaken for the current build again.
 // Bump NM_BUILD_ID on every redeploy. Uses console.info (not log) because the
 // release babel config strips console.log but preserves info/warn/error.
-const NM_BUILD_ID = 'nm-native-20261130.03-silent-oauth-hold';
+const NM_BUILD_ID = 'nm-native-20261214.10-intro-watchdog';
 const g = globalThis as { __NM_BUILD_LOGGED__?: boolean };
 if (!g.__NM_BUILD_LOGGED__) {
   g.__NM_BUILD_LOGGED__ = true;
@@ -418,6 +418,80 @@ const BAN_STYLES = StyleSheet.create({
   },
 });
 
+// ============================================================================
+// BootErrorBoundary — NEVER show a bare white/blank screen (the "preview is
+// blank" report had no diagnosability: a render-time crash on the user's
+// device unmounted the whole tree with zero feedback). Any uncaught render
+// error now shows a readable dark card with the error text + a Reload
+// button (web) instead of a blank page.
+// ============================================================================
+class BootErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    // The build marker above pins the bundle; this pins the failure.
+    console.error('[Boot] render crash —', error?.message ?? error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={BOOT_ERR_STYLES.screen}>
+          <View style={BOOT_ERR_STYLES.card}>
+            <Text style={BOOT_ERR_STYLES.title}>Something went wrong</Text>
+            <Text style={BOOT_ERR_STYLES.copy} numberOfLines={6}>
+              {this.state.error?.message ?? String(this.state.error)}
+            </Text>
+            {Platform.OS === 'web' && (
+              <Pressable
+                onPress={() => window.location.reload()}
+                style={BOOT_ERR_STYLES.reloadBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Reload the app"
+              >
+                <Text style={BOOT_ERR_STYLES.reloadTxt}>Reload</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const BOOT_ERR_STYLES = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: '#0C0C0E', alignItems: 'center', justifyContent: 'center', padding: 16 },
+  card: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.3)',
+    backgroundColor: 'rgba(239,68,68,0.05)',
+    padding: 24,
+    gap: 12,
+    alignItems: 'center',
+  },
+  title: { color: '#F87171', fontSize: 18, fontWeight: '700' },
+  copy: { color: '#8F8A82', fontSize: 13, textAlign: 'center', lineHeight: 18 },
+  reloadBtn: {
+    marginTop: 4,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#FACC15',
+  },
+  reloadTxt: { color: '#1a0f00', fontSize: 14, fontWeight: '700' },
+});
+
 export default function App() {
   // U1: load Geist Sans + Geist Mono BEFORE rendering Root (the boot Loading
   // view covers the gap so text never flashes with the system typeface).
@@ -519,6 +593,7 @@ export default function App() {
   const booted = ready && fontsLoaded;
 
   return (
+    <BootErrorBoundary>
     <SafeAreaProvider>
       {/* FULL-SCREEN FIX: hidden — the date/time/network strip the user saw
           overlapping the gameplay is gone. barStyle kept for the brief
@@ -551,5 +626,6 @@ export default function App() {
         <OAuthPopupHost />
       </AuthProvider>
     </SafeAreaProvider>
+    </BootErrorBoundary>
   );
 }

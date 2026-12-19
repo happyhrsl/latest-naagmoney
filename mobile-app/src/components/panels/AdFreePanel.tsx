@@ -280,7 +280,7 @@ export function AdFreePanel() {
       <View style={styles.infoBox}>
         <TicketIcon size={12} color={styles.rewardColorHex} />
         <Text style={styles.infoText}>
-          <Text style={styles.infoStrong}>What are Tickets?</Text> Each ticket = one free entry (no buy-in, no ad) to the{' '}
+          <Text style={styles.infoStrong}>What are Tickets?</Text> Each ticket = one free entry (no Arena Entry, no ad) to the{' '}
           <Text style={styles.infoStrong}>Jade Corridor</Text> online arena — a 1,000-chip arena. Bundled with every Time Pass. Redeem at the arena join screen (Join with Ticket).
         </Text>
       </View>
@@ -438,7 +438,7 @@ export function AdFreePanel() {
           <View style={styles.ticketsNoteBox}>
             <TicketIcon size={14} color={styles.rewardColorHex} />
             <Text style={styles.noteText}>
-              <Text style={styles.noteStrong}>Virtual Tickets</Text> grant one completely free entry (no buy-in, no ad) to the{' '}
+              <Text style={styles.noteStrong}>Virtual Tickets</Text> grant one completely free entry (no Arena Entry, no ad) to the{' '}
               <Text style={styles.noteStrong}>Jade Corridor</Text> online arena each — a 1,000-chip arena. Redeem them from the arena join screen (Join with Ticket).
             </Text>
           </View>

@@ -107,23 +107,10 @@ export function HomeScreen() {
     syncThemeFromSettings();
   }, []);
 
-  // WEB ONLY, best-effort: warm the Skia CanvasKit wasm (7.8MB) in the
-  // browser cache while the user browses the lobby. Without this, the FIRST
-  // game join stalls on the wasm download (the biggest chunk of the "game
-  // takes forever to load" report on the web preview). On native (APK/IPA)
-  // Skia is compiled in — this effect is a no-op there. Both candidate URLs
-  // are probed (preview export root vs site root); misses resolve silently.
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    const warm = (url: string) => {
-      void fetch(url, { cache: 'force-cache' }).catch(() => undefined);
-    };
-    const idle = setTimeout(() => {
-      warm('/native-preview/canvaskit/canvaskit.wasm');
-      warm('/canvaskit/canvaskit.wasm');
-    }, 2500);
-    return () => clearTimeout(idle);
-  }, []);
+  // WEB SKIA WASM WARM — REMOVED (skia2d shim): the web renderer is now a
+  // Canvas 2D rasterizer (metro.config.js alias) with NO CanvasKit wasm and
+  // NO WebGL — the 7.8MB pre-warm fetch (and the first-join wasm stall it
+  // existed for) is gone entirely. Native is untouched.
 
   // USER REQUIREMENT: the app ALWAYS opens on the HOME (dashboard) tab —
   // never on the tab the user was browsing before (the old saved-tab

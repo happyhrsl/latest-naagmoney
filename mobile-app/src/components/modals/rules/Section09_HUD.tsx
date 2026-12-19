@@ -24,7 +24,7 @@ export function Section09_HUD() {
               <S>Rank:</S> Under the minimap — "Rank X / Y" among all alive snakes
             </>,
             <>
-              <S>Carried Chips (online only):</S> Under the rank — your carried chip total plus the breakdown ("buy-in + stars collected"). Hidden in offline practice
+              <S>Carried Chips (online only):</S> Under the rank — your carried chip total plus the breakdown ("Arena Entry + stars collected"). Hidden in offline practice
             </>,
           ]}
         />

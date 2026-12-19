@@ -63,6 +63,55 @@ export function pathPointAtArc(
 }
 
 /**
+ * Walks real world arc length from head (index 0) along `path`:
+ *  1. Computes the exact visual tail segment index (`acc > visualPx`, matching
+ *     `getVisualTailIdx` in collision.ts) so callers can cache `_cachedTailMaxIdx`.
+ *  2. Trims excess tail points only once buffer exceeds `keepEndIdx + 1 + slackPts`
+ *     (or pops 1 excess point once beyond `keepEndIdx + 2`), matching Neon Serpents
+ *     HTML's slack retention so inward-tightening coils never lose arc length.
+ */
+export function trimPathByArc(
+  path: { getX: (i: number) => number; getY: (i: number) => number; trimTo: (n: number) => void; pop?: () => void; length: number },
+  visualPx: number,
+  slackPts = 100,
+): number {
+  const n = path.length;
+  if (n < 2) return 0;
+  const keepArc = visualPx + 60;
+  let acc = 0;
+  let visualMaxIdx = n - 2;
+  let foundVisual = false;
+  let keepEndIdx = -1;
+  let prevX = path.getX(0);
+  let prevY = path.getY(0);
+  for (let i = 0; i < n - 1; i++) {
+    const nx = path.getX(i + 1);
+    const ny = path.getY(i + 1);
+    const dx = nx - prevX;
+    const dy = ny - prevY;
+    acc += Math.sqrt(dx * dx + dy * dy);
+    if (!foundVisual && acc > visualPx) {
+      visualMaxIdx = i;
+      foundVisual = true;
+    }
+    if (acc >= keepArc) {
+      keepEndIdx = i + 1;
+      break;
+    }
+    prevX = nx;
+    prevY = ny;
+  }
+  if (keepEndIdx >= 0) {
+    const maxAllowed = keepEndIdx + 1 + slackPts;
+    if (n > maxAllowed) {
+      path.trimTo(maxAllowed);
+    }
+  }
+  const maxValid = Math.max(0, path.length - 2);
+  return visualMaxIdx > maxValid ? maxValid : visualMaxIdx;
+}
+
+/**
  * Total arc length (world px) of the path from head to oldest point.
  * Diagnostic helper — not used in the hot path.
  */
@@ -79,14 +128,72 @@ function pathTotalArc(
   return acc;
 }
 
+const _COIL_PASSES_NORMAL = [0, 0.67] as const;
+const _COIL_PASSES_BOOST = [0] as const;
+
+/**
+ * Dual-pass Neon Serpents inward coil tightening: pulls curved trail points
+ * to the neighbor midpoint when local curvature radius drops below r * 0.6.
+ * Boosting runs 1 full pass (wide coils); normal speed adds a second pass
+ * over the front third behind the head so tight coils curl strongly inward.
+ */
+export function tightenPathCoils(
+  path: {
+    getX: (i: number) => number;
+    getY: (i: number) => number;
+    setX: (i: number, v: number) => void;
+    setY: (i: number, v: number) => void;
+    length: number;
+  },
+  bodyRadius: number,
+  boosting: boolean,
+  headGuard = 10,
+  cachedTailMaxIdx?: number,
+): void {
+  const sPathLen = path.length;
+  if (sPathLen <= headGuard + 2) return;
+  const rmin = Math.max(3, bodyRadius * 0.6);
+  const invFourRminSq = 1 / (4 * rmin * rmin);
+  const maxBodyIdx = cachedTailMaxIdx !== undefined && cachedTailMaxIdx > headGuard && cachedTailMaxIdx + 6 < sPathLen - 2
+    ? cachedTailMaxIdx + 6
+    : sPathLen - 2;
+  const activeCount = maxBodyIdx - headGuard + 1;
+  if (activeCount <= 1) return;
+
+  const passes = boosting ? _COIL_PASSES_BOOST : _COIL_PASSES_NORMAL;
+  for (let p = 0; p < passes.length; p++) {
+    const startIdx = Math.min(sPathLen - 2, Math.max(headGuard, maxBodyIdx - Math.floor(activeCount * passes[p])));
+    let ox = path.getX(startIdx + 1);
+    let oy = path.getY(startIdx + 1);
+    for (let j = startIdx; j >= headGuard; j--) {
+      const cx0 = path.getX(j);
+      const cy0 = path.getY(j);
+      const nx = path.getX(j - 1);
+      const ny = path.getY(j - 1);
+      const mx = (ox + nx) * 0.5 - cx0;
+      const my = (oy + ny) * 0.5 - cy0;
+      const hSq = mx * mx + my * my;
+      if (hSq > 1e-12) {
+        const sx = nx - ox;
+        const sy = ny - oy;
+        const d2 = (sx * sx + sy * sy) * 0.25;
+        if (hSq < d2 * d2 * invFourRminSq) {
+          path.setX(j, cx0 + mx);
+          path.setY(j, cy0 + my);
+        }
+      }
+      ox = cx0;
+      oy = cy0;
+    }
+  }
+}
+
 // PHASE-2 batched sampler (zero-allocation): collects points at MANY arc
 // targets in ONE linear path walk — O(pathLen + targets) instead of
-// O(targets × pathLen). killSnake used to call pathPointAtArc PER ORB
-// (≤500 orbs × ~800-point path ≈ 400K sqrt per corpse; a crowded-arena
-// death wave = dozens of corpses in ONE tick ≈ 28M ops → the reported 4-5s
-// freezes). Results identical to per-orb pathPointAtArc calls — verified by
-// scripts/phase2-app-freeze-verify.ts. Kept in lockstep with
-// NMVA/venom-arena-client/src/lib/snake/path-arc.ts.
+// O(targets × pathLen).
+// DEPRECATED: web removed this (killSnake now trims/scatters via
+// trimPathByArc/tightenPathCoils). The engine port stops using it — kept
+// temporarily so the not-yet-ported native engine.ts still compiles.
 interface ArcPointBatch { x: number; y: number }
 const _batchPoint: ArcPointBatch = { x: 0, y: 0 };
 

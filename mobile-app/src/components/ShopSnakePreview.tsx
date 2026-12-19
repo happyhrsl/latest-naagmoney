@@ -8,13 +8,16 @@
 // line, head + eyes — so the shop previews look like the website.
 // ============================================================================
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { SkiaPictureView } from '@shopify/react-native-skia';
 import {
+  Canvas,
+  Image as SkiaImage,
   Skia,
   PaintStyle,
   TileMode,
+  type SkImage,
   type SkPicture,
   type SkCanvas,
   type SkPaint,
@@ -31,6 +34,8 @@ import {
   fillPaint,
   strokePaint,
 } from '@/lib/game/snake-paints';
+import { isNeonSkinId, getNeonSkin, type NeonSkinDef } from '@/lib/game/neon-serpents';
+import { drawNeonSkinPreviewToSurface } from '@/lib/game/neon-preview';
 
 // ─── Seeded random for deterministic per-instance behavior (web exact) ───────
 
@@ -274,18 +279,7 @@ function drawSegmentShape(
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function ShopSnakePreview({
-  colors,
-  bodyStyle = 'smooth',
-  taperStyle = 'natural',
-  segments = 18,
-  speed = 1.2,
-  scale = 0.8,
-  seed,
-  canvasW,
-  canvasH,
-  visEntry,
-}: {
+export interface ShopSnakePreviewProps {
   /** per-segment color cycle (web preset.colors / vis.colors) */
   colors: string[];
   bodyStyle?: string;
@@ -304,7 +298,36 @@ export function ShopSnakePreview({
    *  perf win with 20+ cards"). ~199 gallery previews at 60fps was the
    *  "skins previews lag / stuck" field report. */
   visEntry?: PreviewVisibilityHandle;
-}) {
+}
+
+/**
+ * NEON SERPENTS (2026-12-13, 893 skins): neon catalog ids (ns-* / nsx-*) render
+ * through the FAITHFUL neon pipeline — S2's drawNeonSkinPreviewToSurface
+ * (web GameSnakePreview resolves getNeonSkin(skinId) → drawNeonSnake; the
+ * 2-color preset sim below can only approximate those skins). Old catalog
+ * ids keep the exact preset renderer.
+ */
+export function ShopSnakePreview(props: ShopSnakePreviewProps) {
+  const neonSkin =
+    props.seed && isNeonSkinId(props.seed) ? getNeonSkin(props.seed) : undefined;
+  if (neonSkin) {
+    return <NeonSkinPreviewSurface skin={neonSkin} visEntry={props.visEntry} />;
+  }
+  return <ClassicSnakePreview {...props} />;
+}
+
+function ClassicSnakePreview({
+  colors,
+  bodyStyle = 'smooth',
+  taperStyle = 'natural',
+  segments = 18,
+  speed = 1.2,
+  scale = 0.8,
+  seed,
+  canvasW,
+  canvasH,
+  visEntry,
+}: ShopSnakePreviewProps) {
   const surfaceRef = useRef<SkiaPictureView | null>(null);
   const pictureRef = useRef<SkPicture | null>(null);
   const rafRef = useRef(0);
@@ -362,67 +385,12 @@ export function ShopSnakePreview({
       const st = posRef.current;
       if (w < 2 || h < 2 || !buf || !st) return;
 
-      const segR = G.segRBase * scale;
-      const wallM = Math.max(segR + 5, Math.min(w, h) * 0.3);
-
-      const { bx, by } = buf;
-      const bufLen = bx.length;
-      let headX = st.headX;
-      let headY = st.headY;
-      let angle = st.angle;
-      let targetAngle = st.targetAngle;
-      let turnTimer = st.turnTimer;
-      let nextTurn = st.nextTurn;
-      let bufCount = st.bufCount;
-
-      // ── Movement (always simulate, even on skip frames — web exact) ──
-      turnTimer += 16;
-      if (turnTimer > nextTurn) {
-        targetAngle = angle + (Math.random() - 0.5) * 1.8;
-        turnTimer = 0;
-        nextTurn = 1500 + Math.random() * 2000;
-      }
-      let diff = targetAngle - angle;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      angle += diff * 0.04;
-
-      headX += Math.cos(angle) * speed;
-      headY += Math.sin(angle) * speed;
-
-      if (headX < wallM) {
-        targetAngle = 0;
-        headX = wallM;
-      }
-      if (headX > w - wallM) {
-        targetAngle = Math.PI;
-        headX = w - wallM;
-      }
-      if (headY < wallM) {
-        targetAngle = Math.PI / 2;
-        headY = wallM;
-      }
-      if (headY > h - wallM) {
-        targetAngle = -Math.PI / 2;
-        headY = h - wallM;
-      }
-
-      st.headX = headX;
-      st.headY = headY;
-      st.angle = angle;
-      st.targetAngle = targetAngle;
-      st.turnTimer = turnTimer;
-      st.nextTurn = nextTurn;
-
-      // Buffer shift (web exact).
-      for (let i = Math.min(bufCount, bufLen - 1); i > 0; i--) {
-        bx[i] = bx[i - 1]!;
-        by[i] = by[i - 1]!;
-      }
-      bx[0] = headX;
-      by[0] = headY;
-      bufCount = Math.min(bufCount + 1, bufLen);
-      st.bufCount = bufCount;
+      // WEBSITE SINE-WAVE MODEL (game-snake-preview.tsx): the preview snake is
+      // STATIONARY — head pinned near the right, body a horizontal sine wave,
+      // facing one way (NOT the old roaming body-walk). We only advance the
+      // wave phase here; draw() places the segments from it. speed/1.2 matches
+      // the web's `t = nowMs*0.004*(speed/1.2)` rate at 16ms/virtual-frame.
+      st.t += 16 * 0.004 * (speed / 1.2);
     };
 
     // ── Draw: segment walk + Skia picture record (economy visuals) ──────────
@@ -434,57 +402,35 @@ export function ShopSnakePreview({
       if (w < 2 || h < 2 || !buf || !st) return;
 
       const segR = G.segRBase * scale;
-      const localStep = segR * G.stepRatio;
 
-      const { bx, by } = buf;
-      const headX = st.headX;
-      const headY = st.headY;
-      const angle = st.angle;
-      const bufCount = st.bufCount;
-
-      // ── Segment walk (web game-parity: seg 0 one step behind head, angles
-      //    tail-ward — exactly where walkPathFixedStep places walked[0]). ──
+      // ── WEBSITE SINE-WAVE BODY (game-snake-preview.tsx economy model):
+      //    head pinned near the right (82% width), segments laid out to the LEFT
+      //    at fixed spacing, each segment's Y a sine wave → the snake swims in
+      //    place facing one way. Replaces the old roaming body-walk/buffer. ──
+      const waveHeadX = w * 0.82;
+      const midY = h * 0.5;
+      const sp = Math.max(1, segR * 0.55);
+      const maxAmp = Math.max(4, Math.min(h * 0.24, h * 0.5 - segR - 4));
+      const t = st.t;
+      const headX = waveHeadX;
+      const headY = midY + Math.sin(t) * Math.min(maxAmp, segR * 0.35);
       let segCount = 0;
-      let cx = headX;
-      let cy = headY;
-      let srcIdx = 0;
-      const advance = (dist: number): void => {
-        let rem = dist;
-        while (rem > 0 && srcIdx < bufCount - 1) {
-          const dx = bx[srcIdx + 1]! - bx[srcIdx]!;
-          const dy = by[srcIdx + 1]! - by[srcIdx]!;
-          const len = Math.sqrt(dx * dx + dy * dy);
-          if (len < 0.5) {
-            srcIdx++;
-            continue;
-          }
-          if (len >= rem) {
-            cx = bx[srcIdx]! + (dx / len) * rem;
-            cy = by[srcIdx]! + (dy / len) * rem;
-            bx[srcIdx] = cx;
-            by[srcIdx] = cy;
-            rem = 0;
-          } else {
-            cx = bx[srcIdx + 1]!;
-            cy = by[srcIdx + 1]!;
-            rem -= len;
-            srcIdx++;
-          }
-        }
-      };
-
-      advance(localStep);
-      segsX[0] = cx;
-      segsY[0] = cy;
-      segsA[0] = Math.atan2(cy - headY, cx - headX);
-      segCount = 1;
-      for (let s = 1; s < segments && srcIdx < bufCount - 1; s++) {
-        advance(localStep);
-        segsX[s] = cx;
-        segsY[s] = cy;
-        segsA[s] = Math.atan2(cy - segsY[s - 1]!, cx - segsX[s - 1]!);
+      for (let s = 0; s < segments; s++) {
+        const amp = Math.min(maxAmp, segR * (0.35 + s * 0.03));
+        const x = waveHeadX - (s + 1) * sp;
+        const y = midY + Math.sin(t - (s + 1) * 0.3) * amp;
+        segsX[s] = x;
+        segsY[s] = y;
+        const px = s === 0 ? headX : segsX[s - 1]!;
+        const py = s === 0 ? headY : segsY[s - 1]!;
+        segsA[s] = Math.atan2(y - py, x - px);
         segCount++;
       }
+      // Head render state (drawn separately below) — facing the body forward dir.
+      st.headX = headX;
+      st.headY = headY;
+      const angle = Math.atan2(headY - segsY[0]!, headX - segsX[0]!);
+      st.angle = angle;
 
       // ── Record the Skia picture (economy mode — web exact visuals) ──
       const recorder = Skia.PictureRecorder();
@@ -601,6 +547,7 @@ export function ShopSnakePreview({
           nextTurn: 1500 + rng() * 2000,
           bufCount: 0,
           initialized: true,
+          t: (Math.abs(instanceSeed) % 97) * 0.13, // seeded wave phase (web parity)
         };
 
         const { bx, by } = bufRef.current!;
@@ -720,6 +667,117 @@ export function ShopSnakePreview({
   );
 }
 
+// ─── Neon Serpents live preview (S2 drawNeonSkinPreviewToSurface) ────────────
+
+/** Web GameSnakePreview economy cadence: shop card thumbnails redraw at
+ *  ~18fps (55ms min interval, game-snake-preview.tsx:282). */
+const NEON_PREVIEW_MIN_INTERVAL_MS = 55;
+
+/**
+ * Neon skin surface — renders the skin through S2's preview helper onto a
+ * Skia <Image>. Follows the ClassicSnakePreview loop pattern: shared rAF
+ * chain, preview-visibility gate (off-screen → skip entirely, no draws),
+ * economy frame throttle. Frames arrive as SkImages (async) — an in-flight
+ * counter drops stale resolutions and every replaced/unmounted image is
+ * disposed so 48+ mounted cards cannot accumulate GPU textures.
+ */
+export function NeonSkinPreviewSurface({
+  skin,
+  visEntry,
+}: {
+  skin: NeonSkinDef;
+  visEntry?: PreviewVisibilityHandle;
+}) {
+  const [frame, setFrame] = useState<{ img: SkImage; seq: number } | null>(null);
+  const seqRef = useRef(0);
+  const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [layout, setLayout] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  // Live visibility handle (read every frame, never a dependency — the handle
+  // object is stable and its `visible` flag is mutated in place).
+  const visRef = useRef<PreviewVisibilityHandle | null>(visEntry ?? null);
+  visRef.current = visEntry ?? null;
+
+  useEffect(() => {
+    let raf = 0;
+    let alive = true;
+    let lastDrawAt = 0;
+    let pending = 0;
+
+    const tick = (ts: number): void => {
+      if (!alive) return;
+      raf = requestAnimationFrame(tick);
+      // SHOP-PERF: off-screen → skip entirely (no draw request). The rAF
+      // chain stays alive so the card animates again the moment it scrolls
+      // back into the viewport (web IntersectionObserver parity).
+      const vis = visRef.current;
+      if (vis && !vis.visible) return;
+      if (ts - lastDrawAt < NEON_PREVIEW_MIN_INTERVAL_MS) return;
+      lastDrawAt = ts;
+      const { width, height } = sizeRef.current;
+      if (width < 2 || height < 2) return;
+      const myPending = ++pending;
+      drawNeonSkinPreviewToSurface(skin, width, height, ts)
+        .then((img) => {
+          // Stale resolution (newer frame drew first / unmounted) or empty
+          // render (factory unavailable) — release and keep the last frame.
+          if (!alive || myPending !== pending || !img) {
+            img?.dispose();
+            return;
+          }
+          seqRef.current += 1;
+          setFrame({ img, seq: seqRef.current });
+        })
+        .catch(() => {
+          /* preview failure — keep the last good frame */
+        });
+    };
+    raf = requestAnimationFrame(tick);
+
+    return () => {
+      alive = false;
+      pending++; // invalidate any in-flight resolution
+      cancelAnimationFrame(raf);
+    };
+  }, [skin]);
+
+  // Frame lifetime: the PREVIOUS image is disposed only after the NEW frame
+  // has committed (effect cleanup runs post-commit) — never while a rendered
+  // tree may still reference it. Unmount disposes the last frame.
+  useEffect(() => {
+    if (!frame) return;
+    return () => {
+      frame.img.dispose();
+    };
+  }, [frame]);
+
+  return (
+    <View style={styles.fill} pointerEvents="none">
+      <Canvas
+        style={StyleSheet.absoluteFill}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          sizeRef.current = { width, height };
+          setLayout({ width, height });
+        }}
+      >
+        {frame ? (
+          <SkiaImage
+            image={frame.img}
+            x={0}
+            y={0}
+            width={layout.width}
+            height={layout.height}
+            fit="fill"
+          />
+        ) : null}
+      </Canvas>
+    </View>
+  );
+}
+
 interface SnakePosState {
   headX: number;
   headY: number;
@@ -729,6 +787,8 @@ interface SnakePosState {
   nextTurn: number;
   bufCount: number;
   initialized: boolean;
+  /** Wave phase for the website's stationary sine-wave preview model. */
+  t: number;
 }
 
 // Reusable per-frame segment buffers (web _segs pattern — no hot-loop allocs).

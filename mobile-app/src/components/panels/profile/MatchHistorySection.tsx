@@ -65,7 +65,7 @@ interface MatchHistoryResponse {
 
 const HISTORY_LIMIT = 25;
 
-// arenaId -> buy-in chip cost (ARENA_TIERS is the single source of truth) —
+// arenaId -> Arena Entry chip cost (ARENA_TIERS is the single source of truth) —
 // powers the "Scrap Alley (10c)" inline label, same as the web ledger.
 const ARENA_BUYIN: Record<string, number> = Object.fromEntries(
   ARENA_TIERS.map((a) => [a.id, a.buyIn] as const),

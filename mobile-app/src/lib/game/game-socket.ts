@@ -30,6 +30,7 @@ import {
   OP_ERROR,
   OP_EXTRACT_FAIL,
   OP_EXTRACT_PROGRESS,
+  OP_FOOD_EATEN,
   OP_JOINED,
   OP_JOIN_ERROR,
   OP_KILLED,
@@ -37,12 +38,14 @@ import {
   OP_MATCH_END,
   OP_PONG,
   OP_SNAPSHOT,
+  OP_STARS_STREAM,
   OP_STRING_TABLE,
   type CustomSkinWire,
   type GameSnapshot,
+  type RemoteStar,
   type ServerLeaderboard,
 } from './protocol';
-import { registerCustomSkinData, clearCustomSkinCache } from './custom-skins';
+import { registerCustomSkinData, clearCustomSkinCache, pruneCustomSkinCache } from './custom-skins';
 import { storage } from '@/lib/storage';
 import { apiUrl } from '@/lib/api';
 import { WS_OVERRIDE_URL, GAME_SERVER_URL, API_BASE_URL } from '@/config/env';
@@ -122,6 +125,9 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
   let killerIsBot = true;
   let serverMapHalf: number | null = null;
   let inputSeq = 0;
+
+  // FIX MULTI-CUSTOM-PRUNE: snapshot counter for the periodic stale-skin sweep
+  let _snapshotPruneCounter = 0;
 
   // String table for server string references (reset on every socket open)
   const stringTable: string[] = [];
@@ -214,6 +220,7 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
     isReconnecting = false;
     const mapHalf = r.f32v();
     serverMapHalf = mapHalf;
+    parseSnapshot.setServerMapHalf(mapHalf); // minimap decode plumb (web:793)
     currentStatus = 'connected';
     reconnectAttempts = 0;
     const firstAuth = !everConnected;
@@ -221,12 +228,12 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
     if (firstAuth) stopFirstConnectTimer();
     emit();
     // Auto-JOIN policy (hotfix-1.3): first AUTH_OK → JOIN; reconnect while
-    // alive → JOIN again (server migrates snake, no second buy-in); reconnect
-    // after death/extract → DO NOT join (buy-in guard).
+    // alive → JOIN again (server migrates snake, no second Arena Entry); reconnect
+    // after death/extract → DO NOT join (Arena Entry guard).
     if (ws && ws.readyState === WebSocket.OPEN && (firstAuth || joinedInGame)) {
       ws.send(buildJoinMsg(savedArenaId, savedUseTicket));
     } else if (!firstAuth && !joinedInGame) {
-      console.log('[GameSocket] Reconnected after match end — auto-JOIN skipped (buy-in guard)');
+      console.log('[GameSocket] Reconnected after match end — auto-JOIN skipped (Arena Entry guard)');
     }
   }
 
@@ -242,6 +249,7 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
     const snakeId = r.utf8(snakeIdLen);
     const mapHalf = r.f32v();
     serverMapHalf = mapHalf;
+    parseSnapshot.setServerMapHalf(mapHalf); // minimap decode plumb (web:793)
     joinedInGame = true;
     selfSnakeId = snakeId;
     emit();
@@ -254,11 +262,19 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
         const state = JSON.parse(raw);
         if (state.useCustomSkin && state.currentSkin && state.customSkinSegments?.length) {
           const colors: string[] = state.customSkinSegments.map((s: { color: string }) => s.color);
-          const shapes = new Set(state.customSkinSegments.map((s: { shape: string }) => s.shape));
-          let bodyStyle = 'smooth';
-          if (shapes.has('spike')) bodyStyle = 'spike';
-          else if (shapes.has('diamond')) bodyStyle = 'diamond';
-          else if (shapes.has('square')) bodyStyle = 'square';
+          // FIX OP-MY-SKIN-STYLE (P2, web game-socket.ts:599-613): the old code
+          // re-derived "bodyStyle" from SegShape names ('spike'/'diamond'/
+          // 'square') — those are SEGMENT shapes, not BodyStyle values
+          // ('smooth'/'dragon'/'armored'/…), so generateCustomSegments'
+          // legacy no-segments fallback silently degraded every shape to
+          // 'circle'. state.bodyStyle/state.taperStyle are stored by every
+          // equip path (saveLocalCustomSkinState) — use them.
+          const bodyStyle = (typeof state.bodyStyle === 'string' && state.bodyStyle)
+            ? state.bodyStyle
+            : 'smooth';
+          const taperStyle = (typeof state.taperStyle === 'string' && state.taperStyle)
+            ? state.taperStyle
+            : 'natural';
           const hasGlow = state.customSkinSegments.some((s: { glow: boolean }) => s.glow);
           const segments = state.customSkinSegments.map((s: { color: string; shape: string; glow: boolean; sizeScale?: number }) => ({
             color: s.color,
@@ -270,7 +286,7 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
             colors,
             segments,
             bodyStyle,
-            taperStyle: 'natural',
+            taperStyle,
             glow: hasGlow,
           };
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -294,6 +310,21 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
     const r = new BinReader(data);
     r.u8v(); // skip opcode
     currentSnapshot = parseSnapshot(r);
+    // FIX MULTI-CUSTOM-PRUNE: cheap periodic sweep (every 200 snapshots ≈ 10s
+    // at 20Hz) — drops cache entries for snakes that left / respawned with a
+    // new snakeId while the local player stays alive (the old code only
+    // cleaned up on death, so a long-lived session accumulated entries).
+    if (++_snapshotPruneCounter >= 200) {
+      _snapshotPruneCounter = 0;
+      pruneStaleCustomSkinCache();
+    }
+    // DESKTOP-LAG FIX (2026-12-11): snapshots no longer embed stars — the
+    // server streams the full star list via OP_STARS_STREAM on change only.
+    // Overlay the RETAINED star set so consumers (renderer + minimap) see the
+    // same GameSnapshot.stars shape as before.
+    if (_starsRetained.length > 0) {
+      currentSnapshot.stars = _starsRetained;
+    }
     const receiveNow = Date.now();
     snapshotAgeMs = Math.max(0, receiveNow - currentSnapshot.serverTimestampMs);
     snapshotGapMs =
@@ -308,9 +339,133 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
     emit();
   }
 
+  // ─── DESKTOP-LAG FIX (2026-12-11): persistent star set ────────────────────
+  // Stars change a few times per MINUTE (player death drops, collections,
+  // 15-min expiry) but no longer ride every 20 Hz snapshot — the server
+  // streams the full list via OP_STARS_STREAM (0x54) on change only. Retain
+  // it here and overlay it onto every parsed snapshot (see handleSnapshot).
+  // Reused pool, cleared on reconnect (a fresh socket re-streams on join).
+  // Wire: [u8 0x54][u16 count][count × (f32 x, f32 y, f32 value, u16 id,
+  // u8 radius)] — 15 B/star, verified against the server's
+  // _broadcastStarsStreamIfNeeded (game-server/index.ts:3674-3688).
+  const _starsRetained: RemoteStar[] = [];
+  const _starStreamPool: RemoteStar[] = [];
+  function handleStarsStream(data: ArrayBuffer) {
+    const r = new BinReader(data);
+    r.u8v(); // skip opcode
+    const count = Math.min(r.u16v(), 4096);
+    _starsRetained.length = 0;
+    for (let i = 0; i < count; i++) {
+      const x = r.f32v();
+      const y = r.f32v();
+      const value = r.f32v();
+      const id = r.u16v();
+      const radius = r.u8v();
+      let s = _starStreamPool[i];
+      if (!s) {
+        s = { x: 0, y: 0, value: 0, id: 0, radius: 0 };
+        _starStreamPool[i] = s;
+      }
+      s.x = x;
+      s.y = y;
+      s.value = value;
+      s.id = id;
+      s.radius = radius;
+      _starsRetained.push(s);
+    }
+    // Refresh the CURRENT snapshot's star view too so the minimap updates
+    // immediately instead of waiting for the next 50ms snapshot.
+    if (currentSnapshot) currentSnapshot.stars = _starsRetained;
+  }
+
+  // FOOD-EATEN-DELAY FIX (2026-12-12): the server reports which orbs THIS
+  // player ate this tick (positions — the wire food format has no ids):
+  // [u8 0x55][u8 count][count × (f32 x, f32 y)] (server _sendEatenDeltas).
+  // Cull them from the retained parsed-foods list NOW; without this an eaten
+  // orb kept rendering until the next 2Hz viewport food burst (~2s late).
+  //
+  // MAGNET-MATCH FIX (2026-12-13): one-to-one GREEDY NEAREST matching — each
+  // eaten position removes at most ONE orb (the closest within range) and
+  // each orb is removed at most once, so a burst eat can never nuke a whole
+  // cluster. MATCH_DIST_SQ 64px ≈ 1.5× magnet pull radius (web ghost-food
+  // forensics, web game-socket.ts:927-935).
+  // Native note: the render manager rebuilds its food array from
+  // snapshot.foods every frame, so culling the parsed array in place is
+  // sufficient (web's foodSeq rebuild-trigger machinery is not needed).
+  const _eatenPosScratch: number[] = [];
+  // "orb removed" flags per cull — sized to the food cap (8192); the web
+  // buffer is 256 because viewport food lists are ~200 orbs.
+  const _eatenMatchTaken = new Uint8Array(8192);
+  function handleFoodEaten(data: ArrayBuffer) {
+    const r = new BinReader(data);
+    r.u8v(); // skip opcode
+    const count = Math.min(r.u8v(), 255);
+    if (count === 0) return;
+    // Reused scratch — positions of this tick's eaten orbs.
+    while (_eatenPosScratch.length < count * 2) _eatenPosScratch.push(0);
+    for (let i = 0; i < count * 2; i++) _eatenPosScratch[i] = r.f32v();
+    // The parsed foods array is the factory's retained buffer — culling it
+    // in place persists until the next fresh food update (fu flag).
+    const foods = currentSnapshot?.foods;
+    if (!foods || foods.length === 0) return;
+    const n = foods.length;
+    const MATCH_DIST_SQ = 64 * 64; // 1.5× pull radius — see ghost-food forensics
+    // Greedy nearest matching (one-to-one): for every eaten position find
+    // the closest still-untaken retained orb within MATCH_DIST_SQ and mark
+    // it taken. O(eaten × foods) — typical burst eats ≤ 5 orbs.
+    _eatenMatchTaken.fill(0, 0, n);
+    for (let e = 0; e < count; e++) {
+      const ex = _eatenPosScratch[e * 2];
+      const ey = _eatenPosScratch[e * 2 + 1];
+      let bestI = -1;
+      let bestD = MATCH_DIST_SQ;
+      for (let i = 0; i < n; i++) {
+        if (_eatenMatchTaken[i]) continue;
+        const f = foods[i];
+        const dx = f.x - ex;
+        const dy = f.y - ey;
+        const d = dx * dx + dy * dy;
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+        }
+      }
+      if (bestI >= 0) _eatenMatchTaken[bestI] = 1;
+    }
+    // Compact the surviving orbs (writeIdx ≤ i always).
+    let writeIdx = 0;
+    for (let i = 0; i < n; i++) {
+      if (_eatenMatchTaken[i]) continue;
+      if (writeIdx !== i) foods[writeIdx] = foods[i];
+      writeIdx++;
+    }
+    foods.length = writeIdx;
+  }
+
+  /**
+   * FIX MULTI-CUSTOM-PRUNE (P1): prune custom-skin cache entries that are no
+   * longer backed by an alive snake. The cache is keyed by snakeId for remote
+   * players (OP_MY_SKIN arrives once, at their join — a snake that leaves or
+   * respawns never re-sends it). Dead local player: currentSnapshot still
+   * holds the LAST pre-death snapshot, whose snakes[] are exactly the players
+   * still alive, so their entries survive while ours/dead ones are dropped.
+   */
+  function pruneStaleCustomSkinCache(): void {
+    if (!currentSnapshot) return;
+    const snakes = currentSnapshot.snakes;
+    const alive = new Set<string>();
+    for (let i = 0; i < snakes.length; i++) alive.add(snakes[i].id);
+    pruneCustomSkinCache(alive);
+  }
+
   function handleKilled(data: ArrayBuffer) {
     joinedInGame = false;
-    clearCustomSkinCache();
+    // FIX MULTI-CUSTOM-PRUNE (P1): the old clearCustomSkinCache() here was a
+    // NUCLEAR wipe — alive remote players never re-broadcast OP_MY_SKIN (it is
+    // join-time only), so every remote custom skin fell back to the LOCAL
+    // player's design (self-leak) or default until they rejoined. Prune only
+    // the snakes that are no longer alive in the last snapshot instead.
+    pruneStaleCustomSkinCache();
     const r = new BinReader(data);
     r.u8v(); // skip opcode
     const killerNameLen = r.u8v();
@@ -326,7 +481,8 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
 
   function handleMatchEnd(data: ArrayBuffer) {
     joinedInGame = false;
-    clearCustomSkinCache();
+    // FIX MULTI-CUSTOM-PRUNE (P1): see handleKilled — keep alive remote skins.
+    pruneStaleCustomSkinCache();
     const r = new BinReader(data);
     r.u8v(); // skip opcode
     const outcome = r.u8v();
@@ -497,6 +653,12 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
         case OP_SNAPSHOT:
           handleSnapshot(data);
           break;
+        case OP_STARS_STREAM:
+          handleStarsStream(data);
+          break;
+        case OP_FOOD_EATEN:
+          handleFoodEaten(data);
+          break;
         case OP_KILLED:
           handleKilled(data);
           break;
@@ -527,6 +689,10 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
   function onOpen() {
     // Reset the string table on EVERY open (server keeps a fresh table too)
     stringTable.length = 0;
+    // DESKTOP-LAG FIX: the new connection's server will re-stream the full
+    // star list on join (signature forced) — drop the retained set so a
+    // reconnect never renders a previous arena's stars.
+    _starsRetained.length = 0;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(buildAuthMsg(savedToken));
     }
@@ -640,6 +806,35 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
         }
         return;
       }
+      // BUG FIX (2026-12-11 audit, web game-socket.ts:1488-1500): the snapshot-
+      // staleness check used to run ONLY in the app-state resume handler, so
+      // while the app is ACTIVE a server that silently stops sending snapshots
+      // (WS alive, pongs OK) never tripped the watchdog — the world froze for
+      // 10-30s. Check every heartbeat while active: stale > 2.5s with a live
+      // socket means the server stopped broadcasting — reconnect.
+      //
+      // 1s-FREEZE FIX: ONLY enforce staleness while actually IN the match
+      // (joinedInGame). After death/extract the server deliberately downgrades
+      // us to spectator (half-rate snapshots, then none) — an unconditional
+      // check reads those gaps as a dead server and forces a reconnect loop.
+      if (
+        isAppActive() &&
+        !intentionalDisconnect &&
+        !isReconnecting &&
+        currentStatus === 'connected' &&
+        joinedInGame &&
+        lastSnapshotAt > 0 &&
+        now - lastSnapshotAt > MAX_SNAPSHOT_STALENESS_MS
+      ) {
+        console.warn('[GameSocket] Snapshots stale > 2.5s while active — forcing reconnect');
+        isReconnecting = true;
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       try {
         ws.send(buildPingMsg());
       } catch {
@@ -726,6 +921,7 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
 
     if (
       currentStatus === 'connected' &&
+      joinedInGame && // 1s-FREEZE FIX: spectators get no regular snapshots by design (web:1602-1609)
       lastSnapshotAt > 0 &&
       nowMs() - lastSnapshotAt > MAX_SNAPSHOT_STALENESS_MS
     ) {
@@ -735,6 +931,18 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  /** App-foreground check for the heartbeat watchdog — RN equivalent of the
+   *  web's `document.visibilityState === 'visible'` guard. */
+  function isAppActive(): boolean {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const AppState = require('react-native').AppState;
+      return AppState.currentState === 'active';
+    } catch {
+      return false; // no RN AppState → mirror the web's no-document no-op
     }
   }
 
@@ -812,6 +1020,7 @@ export function createGameSocket(onStateChange: (state: GameSocketState) => void
       killerIsBot = true;
       currentSnapshot = null;
       serverMapHalf = null;
+      parseSnapshot.setServerMapHalf(0); // minimap decode falls back to boundaryRadius
       inputSeq = 0;
       reconnectAttempts = 0;
       intentionalDisconnect = false;

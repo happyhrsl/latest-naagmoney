@@ -57,7 +57,6 @@ export type SfxName = 'click' | 'eat' | 'kill' | 'death' | 'cash';
 // No HTMLAudioElement anywhere → no media notification, iOS-safe ducking.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const MUSIC_SRC = '/audio/theme.mp3';
 const CHUNK_SIZE = 256 * 1024; // 256KB — the site's mobile-tuned chunk size
 const MUSIC_VOLUME = 0.4;
 const MUSIC_DUCK_VOLUME = 0.12;
@@ -83,8 +82,6 @@ const MUSIC_POSITION_SAVE_INTERVAL = 15000;
 // Range-stripping engine from response headers, stream the file ONCE into
 // a preallocated buffer (bytes playable progressively), slice every future
 // chunk from memory, and never touch Range again this session.
-const FULL_BODY_STREAM_WAIT_MS = 240000;
-const STREAM_POLL_MS = 200;
 
 let ctx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
@@ -131,11 +128,16 @@ let webMusicOverride = false;
 let musicStarting = false;
 
 let musicFileLength = 0;
-// S8 full-body stream state (see the constants block above):
-let musicFullBody: ArrayBuffer | null = null; // preallocated buffer, fills progressively
-let musicRangeIgnored = false; // engine proven to answer Range fetches with 200 + full body
-let musicFullBodyStream: Promise<boolean> | null = null; // single-flight full download
-let musicStreamLen = 0; // leading bytes of musicFullBody currently valid
+// PARTS MODE (2026-12-19 web-engine resync to the site): the theme is served
+// as frame-aligned parts under /audio/theme-v3/ (see the native engine for the
+// full rationale). musicPartSizes comes from the manifest; each part is one
+// decodable chunk (frame-aligned → iOS WebKit-safe), so chunkIndex === part
+// index and the ceil(size/CHUNK_SIZE) chunk count already equals manifest
+// `parts`. The S8 Range/full-body machinery below is kept but goes dormant:
+// loadChunk now fetches whole part files, so Range is never used.
+let musicPartSizes: number[] | null = null;
+let musicPartSizesLoading: Promise<void> | null = null;
+// S8 full-body stream state (see the constants block above) — dormant in parts mode:
 let musicChunks: AudioBuffer[] = [];
 let musicChunkBytes: (ArrayBuffer | null)[] = [];
 let chunkDurations: number[] = [];
@@ -144,6 +146,34 @@ let musicPositionSaveTimer: ReturnType<typeof setInterval> | null = null;
 // (site "FIX RACE B": stopMusicNode increments it to cancel async starts).
 let musicStartGen = 0;
 
+/** Single-flight manifest read — fills musicPartSizes and the total size.
+ *  Parts mode: the size comes from the small manifest file (no Range probe,
+ *  no HEAD — the single theme file no longer exists on the server). */
+function loadMusicManifest(): Promise<void> {
+  if (!musicPartSizesLoading) {
+    musicPartSizesLoading = (async () => {
+      try {
+        const resp = await fetch(`${API_BASE_URL}${THEME_PARTS_MANIFEST}`);
+        if (resp.ok) {
+          const m = (await resp.json()) as { size?: number; partSizes?: number[] };
+          if (Array.isArray(m.partSizes) && m.partSizes.length > 0) {
+            musicPartSizes = m.partSizes;
+            if (!(m.size && m.size > 0)) m.size = m.partSizes.reduce((a, b) => a + b, 0);
+          }
+          if (m.size && m.size > 0) {
+            musicFileLength = m.size;
+            storage.setItem(MUSIC_SIZE_KEY, String(m.size));
+          }
+        }
+      } catch {
+        /* leave sizes null — the caller treats size 0 as "not ready" */
+      }
+      musicPartSizesLoading = null;
+    })();
+  }
+  return musicPartSizesLoading;
+}
+
 async function fetchMusicFileSize(): Promise<number> {
   if (musicFileLength > 0) return musicFileLength;
   const cached = storage.getItem(MUSIC_SIZE_KEY);
@@ -151,160 +181,14 @@ async function fetchMusicFileSize(): Promise<number> {
     const len = parseInt(cached, 10);
     if (len > 0) {
       musicFileLength = len;
+      // Still (re)load the manifest in the background so musicPartSizes is
+      // populated for exact part-boundary slicing on cold-cached sessions.
+      if (!musicPartSizes) void loadMusicManifest();
       return musicFileLength;
     }
   }
-  try {
-    const resp = await fetch(`${API_BASE_URL}${MUSIC_SRC}`, { method: 'HEAD' });
-    const len = parseInt(resp.headers.get('content-length') || '0', 10);
-    if (len > 0) {
-      musicFileLength = len;
-      storage.setItem(MUSIC_SIZE_KEY, String(len));
-      return musicFileLength;
-    }
-  } catch {
-    /* fall through */
-  }
-  try {
-    const resp = await fetch(`${API_BASE_URL}${MUSIC_SRC}`, { headers: { Range: 'bytes=0-0' } });
-    const cr = resp.headers.get('content-range') || '';
-    const match = cr.match(/\/(\d+)/);
-    if (match) {
-      const len = parseInt(match[1], 10);
-      if (len > 0) {
-        musicFileLength = len;
-        storage.setItem(MUSIC_SIZE_KEY, String(len));
-        try { void resp.body?.cancel(); } catch {
-          /* harmless */
-        }
-        return musicFileLength;
-      }
-    }
-    // S8d: a Range-stripping engine (iPhone WebKit) answers this 1-byte
-    // request with 200 + the FULL 67MB body and NO content-range header.
-    // The old code fell through with size 0 (music could never start) while
-    // the body kept downloading. Read the size from content-length instead
-    // and cancel the body immediately — the file arrives via the S8 stream.
-    if (resp.status === 200) {
-      const cl = parseInt(resp.headers.get('content-length') || '0', 10);
-      try {
-        void resp.body?.cancel();
-      } catch {
-        /* harmless */
-      }
-      if (cl > 0) {
-        musicFileLength = cl;
-        storage.setItem(MUSIC_SIZE_KEY, String(cl));
-        return musicFileLength;
-      }
-    }
-    try {
-      void resp.body?.cancel();
-    } catch {
-      /* harmless */
-    }
-  } catch {
-    /* give up */
-  }
-  return 0;
-}
-
-/** S8: single-flight streaming download of the WHOLE theme file into a
- *  preallocated buffer (no Range header — honest engines never call this;
- *  only a proven Range-stripping engine reaches full-body mode). Bytes
- *  become playable progressively: musicStreamLen grows as the reader
- *  delivers, so chunk 0 can start after the first ~256KB. Resolves true
- *  when the buffer is complete; on failure state resets so a later attempt
- *  re-streams from byte 0 into the same buffer (same content — idempotent).
- *  No short timeout: this replaces the old read-whole-67MB-body path. */
-function fetchMusicFullBody(): Promise<boolean> {
-  if (musicFileLength > 0 && musicFullBody && musicStreamLen >= musicFileLength) {
-    return Promise.resolve(true);
-  }
-  if (musicFullBodyStream) return musicFullBodyStream;
-  musicFullBodyStream = (async () => {
-    try {
-      const totalLen = musicFileLength || (await fetchMusicFileSize());
-      if (totalLen === 0) return false;
-      if (!musicFullBody) musicFullBody = new ArrayBuffer(totalLen);
-      const u8 = new Uint8Array(musicFullBody);
-      musicStreamLen = 0;
-      const resp = await fetch(`${API_BASE_URL}${MUSIC_SRC}`);
-      if (!resp.ok) {
-        try {
-          void resp.body?.cancel();
-        } catch {
-          /* harmless */
-        }
-        return false;
-      }
-      const reader = resp.body?.getReader();
-      if (!reader) {
-        const body = await resp.arrayBuffer();
-        if (body.byteLength !== totalLen) return false;
-        u8.set(new Uint8Array(body));
-        musicStreamLen = totalLen;
-        return true;
-      }
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (value && value.byteLength > 0) {
-          const room = Math.max(0, totalLen - musicStreamLen);
-          const n = Math.min(value.byteLength, room);
-          if (n > 0) u8.set(value.subarray(0, n), musicStreamLen);
-          musicStreamLen += n;
-        }
-        if (done) break;
-      }
-      return musicStreamLen >= totalLen;
-    } catch {
-      return false;
-    } finally {
-      musicFullBodyStream = null;
-    }
-  })();
-  return musicFullBodyStream;
-}
-
-/** S8: resolve once the streaming buffer holds this chunk's full byte range.
- *  Polls musicStreamLen; bounded by FULL_BODY_STREAM_WAIT_MS so a dead
- *  network can never wedge the chain. If the stream itself fails, resolves
- *  null immediately (fail fast — no point polling a dead download). */
-function waitForStreamBytes(chunkIndex: number, expectedLen: number, stream: Promise<boolean>): Promise<ArrayBuffer | null> {
-  return new Promise((resolve) => {
-    const start = chunkIndex * CHUNK_SIZE;
-    const need = start + expectedLen;
-    const deadline = Date.now() + FULL_BODY_STREAM_WAIT_MS;
-    let settled = false;
-    const finish = (v: ArrayBuffer | null) => {
-      if (settled) return;
-      settled = true;
-      resolve(v);
-    };
-    const poll = () => {
-      if (settled) return;
-      if (musicFullBody && musicStreamLen >= need) {
-        finish(musicFullBody.slice(start, start + expectedLen));
-        return;
-      }
-      if (Date.now() > deadline) {
-        finish(null);
-        return;
-      }
-      setTimeout(poll, STREAM_POLL_MS);
-    };
-    void stream.then((ok) => {
-      if (settled) return;
-      if (!ok) {
-        finish(null); // stream failed — the next gesture/watchdog retry re-streams
-        return;
-      }
-      if (musicFullBody && musicStreamLen >= need) {
-        finish(musicFullBody.slice(start, start + expectedLen));
-      }
-    });
-    poll();
-  });
+  await loadMusicManifest();
+  return musicFileLength;
 }
 
 async function loadChunk(chunkIndex: number): Promise<AudioBuffer | null> {
@@ -312,81 +196,22 @@ async function loadChunk(chunkIndex: number): Promise<AudioBuffer | null> {
   const c = ensureCtx();
   if (!c) return null;
 
-  const totalLen = musicFileLength || (await fetchMusicFileSize());
-  if (totalLen === 0) return null;
-  const start = chunkIndex * CHUNK_SIZE;
-  if (start >= totalLen) return null; // past EOF (bad size cache) — caller wraps to chunk 0
-  const end = Math.min(start + CHUNK_SIZE - 1, totalLen - 1);
-  const expectedLen = end - start + 1;
-  const isLastChunk = end === totalLen - 1;
-
-  // Cached bytes are only trusted when their length matches the requested
-  // range (site FIX M3: a truncated/poisoned response is dropped and
-  // re-fetched instead of failing decode FOREVER).
+  // PARTS MODE: each theme-v3 part IS this chunk — fetched whole, frame-aligned
+  // (so iOS WebKit's decoder accepts it, unlike the old mid-frame 256KB Range
+  // slices). chunkIndex === part index; a 404 (past the last part, e.g. a stale
+  // size cache) returns null and the caller wraps back to chunk 0.
+  if (musicPartSizes && chunkIndex >= musicPartSizes.length) return null;
   let arr: ArrayBuffer | null = musicChunkBytes[chunkIndex] ?? null;
-  if (arr && !isLastChunk && arr.byteLength !== expectedLen) arr = null;
-
-  if (!arr && musicFullBody && musicStreamLen >= end + 1) {
-    // S8: full body already in memory (streaming buffer with this chunk's
-    // bytes valid, or a legacy retained 200 body) — slice locally, zero
-    // network.
-    arr = musicFullBody.slice(start, end + 1);
-  }
-
-  if (!arr && musicRangeIgnored) {
-    // S8: this engine ignores Range headers (proven once — iPhone WebKit).
-    // Stream the whole file ONCE (single-flight) and wait for this chunk's
-    // bytes; every future chunk of the session is sliced from that buffer
-    // with zero network.
-    const stream = fetchMusicFullBody();
-    arr = await waitForStreamBytes(chunkIndex, expectedLen, stream);
-    if (!arr) return null;
-  }
-
   if (!arr) {
     try {
-      const resp = await fetch(`${API_BASE_URL}${MUSIC_SRC}`, {
-        headers: { Range: `bytes=${start}-${end}` },
-      });
-      if (!resp.ok && resp.status !== 206) return null;
-      // S8a: inspect the HEADERS before touching the body. A 200 whose
-      // content-length equals the WHOLE file means the engine ignored the
-      // Range header (iPhone WebKit) and a 67MB body is incoming — reading
-      // it here and handing it to decodeAudioData is the old fatal behavior
-      // (73-minute decode that fails/OOMs on phones, plus a poisoned byte
-      // cache). Cancel that response and switch to full-body stream mode.
-      if (resp.status === 200 && musicFileLength > 0) {
-        const cl = parseInt(resp.headers.get('content-length') || '0', 10);
-        if (cl === musicFileLength) {
-          musicRangeIgnored = true; // permanent for this session
-          try {
-            void resp.body?.cancel();
-          } catch {
-            /* harmless */
-          }
-          const stream = fetchMusicFullBody();
-          arr = await waitForStreamBytes(chunkIndex, expectedLen, stream);
-        }
-      }
-      if (!arr) {
-        const body = await resp.arrayBuffer();
-        if (resp.status === 200 && body.byteLength === totalLen) {
-          // Legacy S7 path: engine returned the full body but content-length
-          // was not usable for the header check — retain it (every future
-          // chunk is served from memory) and slice the requested range.
-          musicFullBody = body;
-          musicStreamLen = body.byteLength;
-          musicRangeIgnored = true;
-          arr = body.slice(start, end + 1);
-        } else {
-          arr = body;
-        }
-      }
+      const resp = await fetch(themePartUrl(chunkIndex));
+      if (!resp.ok) return null;
+      arr = await resp.arrayBuffer();
     } catch {
       return null;
     }
   }
-  if (!arr) return null;
+  if (!arr || arr.byteLength === 0) return null;
 
   if (c.state === 'suspended') {
     try {
@@ -1092,12 +917,103 @@ const SFX_SRC = {
   cash: require('../../assets/sfx/cash.wav'),
 } as const;
 
-const NATIVE_MUSIC_SRC = '/audio/theme.mp3';
 const NATIVE_MUSIC_VOLUME = 0.4;
 const NATIVE_MUSIC_DUCK_VOLUME = 0.12;
 const NATIVE_MUSIC_URL_KEY = 'naagmoney_music_position';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const NATIVE_INTRO_SRC = require('../../assets/intro-audio.mp3');
+
+// ── Native theme music: reassemble the website's chunked theme ──────────────
+// The website no longer ships a single theme file. It serves the 76.9 MB theme
+// as frame-aligned parts under /audio/theme-v3/ (manifest.json + part-NNNN.mp3)
+// — the split exists ONLY because iOS browsers (WebKit) refuse an MP3 piece
+// that starts mid-frame. The native player (expo-audio → ExoPlayer/AVPlayer)
+// has no such limit and plays a single file, so we fetch the parts ONCE,
+// concatenate them (joined = byte-identical to the original, per the manifest),
+// cache the result on the device and play that local file. Using a LOCAL file
+// (rather than streaming) also makes the resume-seek below exact. While the
+// theme is still building, or if the network/parts are unavailable, the game
+// simply plays no music (SFX unaffected) — same contract as the web README.
+const THEME_PARTS_MANIFEST = '/audio/theme-v3/manifest.json';
+const themePartUrl = (i: number): string =>
+  `${API_BASE_URL}/audio/theme-v3/part-${String(i).padStart(4, '0')}.mp3`;
+// Cache name carries the folder version — bump it in lockstep with the web
+// (theme-v3 → theme-v4 …) so a track swap never plays a stale cached file.
+const THEME_CACHE_NAME = 'nm-theme-v3.mp3';
+
+let themeUri: string | null = null;
+let themePromise: Promise<string | null> | null = null;
+
+async function natBuildThemeFile(): Promise<string | null> {
+  const { File, Paths } = require('expo-file-system') as {
+    File: new (dir: unknown, name: string) => {
+      exists: boolean;
+      size: number;
+      uri: string;
+      create: () => void;
+      write: (data: Uint8Array | string) => void;
+      delete: () => void;
+    };
+    Paths: { cache: unknown };
+  };
+  // Manifest first: its total `size` fingerprints the track, so a swapped
+  // track (different size) invalidates the cached file below.
+  const mresp = await fetch(`${API_BASE_URL}${THEME_PARTS_MANIFEST}`);
+  if (!mresp.ok) throw new Error(`theme manifest HTTP ${mresp.status}`);
+  const manifest = (await mresp.json()) as { size: number; parts: number };
+  const out = new File(Paths.cache, THEME_CACHE_NAME);
+  // Already cached and complete? (byte count matches the manifest)
+  try {
+    if (out.exists && out.size === manifest.size) return out.uri;
+  } catch {
+    /* fall through and rebuild */
+  }
+  // (Re)build: stream every part into one buffer, then write the file once.
+  const buf = new Uint8Array(manifest.size);
+  let offset = 0;
+  for (let i = 0; i < manifest.parts; i++) {
+    const presp = await fetch(themePartUrl(i));
+    if (!presp.ok) throw new Error(`theme part ${i} HTTP ${presp.status}`);
+    const bytes = new Uint8Array(await presp.arrayBuffer());
+    buf.set(bytes, offset);
+    offset += bytes.length;
+  }
+  try {
+    if (out.exists) out.delete();
+  } catch {
+    /* ignore */
+  }
+  out.create();
+  out.write(offset === manifest.size ? buf : buf.subarray(0, offset));
+  return out.uri;
+}
+
+/**
+ * Resolve the playable local theme URI, building it on first call. Returns
+ * null while the build is still in flight the very first time (so the caller
+ * doesn't block app startup); a later natSyncMusic() awaits the same promise.
+ * On failure the promise is cleared so the next sync retries (network may
+ * have come back).
+ */
+function natEnsureThemeUri(): Promise<string | null> {
+  if (themeUri) return Promise.resolve(themeUri);
+  if (!themePromise) {
+    themePromise = natBuildThemeFile()
+      .then((uri) => {
+        themeUri = uri;
+        // Build finished after music was requested — kick a sync so the theme
+        // actually starts without waiting for the next gesture/app event.
+        if (uri) void natSyncMusic();
+        return uri;
+      })
+      .catch((e) => {
+        console.warn('[audio] theme reassembly failed:', e);
+        themePromise = null; // allow a retry on the next sync
+        return null;
+      });
+  }
+  return themePromise;
+}
 
 let sfxPlayers: Partial<Record<SfxName, AudioPlayer>> = {};
 let boostPlayer: AudioPlayer | null = null;
@@ -1255,7 +1171,23 @@ async function natSyncMusic(): Promise<void> {
   if (want) {
     try {
       if (!musicPlayer) {
-        musicPlayer = createAudioPlayer(`${API_BASE_URL}${NATIVE_MUSIC_SRC}`);
+        // Reassemble/cache the chunked theme into a local file (see
+        // natEnsureThemeUri). First launch may return null while it downloads;
+        // the build then re-triggers this sync when it's ready.
+        const localThemeUri = await natEnsureThemeUri();
+        if (!localThemeUri) return;
+        // `want` can flip during the (first-launch) download — re-check before
+        // committing a player, so we don't start music the user just disabled.
+        const stillWant =
+          (natAudioUnlocked && natMusicAllowed && getSettings().music) ||
+          (natMusicOverride && getSettings().music);
+        if (!stillWant) return;
+        if (musicPlayer) {
+          // a concurrent sync already created it while we awaited
+          if (!(musicPlayer as AudioPlayer).playing) void (musicPlayer as AudioPlayer).play();
+          return;
+        }
+        musicPlayer = createAudioPlayer(localThemeUri);
         // Duck armed before creation → start ducked (intro-behind-sting).
         musicPlayer.volume = natDuckWanted ? NATIVE_MUSIC_DUCK_VOLUME : NATIVE_MUSIC_VOLUME;
         musicPlayer.loop = true;

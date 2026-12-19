@@ -18,6 +18,12 @@ import { PASS_FREE_COSMETICS, PASS_ELITE_COSMETICS } from '../game-config';
 import type { Skin as ConfigSkin } from '../game-config';
 import { getPresetVisualProps, getPatternVisualProps } from './preset-visuals';
 import type { PresetVisualProps } from './preset-visuals';
+// S2 NEON SERPENTS: register the full ns-*/nsx-* catalog (893 web entries —
+// 56 basics + 837 premium incl. code-drawn premium seg/head pipelines) into
+// this native registry so getPlayerSkinAsset resolves server currentSkin ids
+// exactly like the web's skin-registry.ts neonSkinMap block (:157-194).
+import { ALL_NEON_SKINS } from './neon-serpents';
+import type { NeonSkinDef } from './neon-serpents';
 
 export interface SkinAsset {
   id: string;
@@ -189,6 +195,59 @@ for (const [legacyId, targetId] of Object.entries(LEGACY_SKIN_ALIAS)) {
   if (target && !registry.has(legacyId)) {
     registry.set(legacyId, { ...target, id: legacyId });
   }
+}
+
+// ─── S2: NEON SERPENTS catalog → registry (web skin-registry.ts:157-194 1:1) ─
+
+/** Premium category → rarity (web skin-registry.ts premiumNeonRarity :162-180).
+ *  Flashy collections read as legendary; the rest epic/rare. */
+function premiumNeonRarity(cat: string | undefined): SkinRarity {
+  switch (cat) {
+    case 'Vehicles':
+    case 'Treasure':
+    case 'Mythic':
+      return 'legendary';
+    case 'Space':
+    case 'Sea':
+    case 'Games':
+    case 'Fantasy':
+    case 'Tech':
+    case 'Winged':
+    case 'Neon':
+    case 'Creatures':
+      return 'epic';
+    default:
+      return 'rare';
+  }
+}
+
+/**
+ * Neon def → registry SkinAsset. bodyColor/headColor = first catalog color,
+ * accent = second (or first), pattern 'neon', animation = anim?.k (flow /
+ * pulse / chase / glitch). The GAME renderer bypasses these flat props (the
+ * neon branch in snake-render-core resolves the full NeonSkinDef), but shop
+ * inventory/ownership flows and every non-neon consumer keep working.
+ */
+function neonSkinAsset(ns: NeonSkinDef): SkinAsset {
+  const bodyColor = ns.c[0] || '#4ade80';
+  return {
+    id: ns.id,
+    name: ns.name,
+    rarity: ns.prem ? premiumNeonRarity(ns.cat) : ns.anim ? 'epic' : 'common',
+    bodyColor,
+    headColor: bodyColor,
+    accentColor: ns.c[1] || bodyColor,
+    pattern: 'neon',
+    animation: ns.anim ? ns.anim.k : 'none',
+  };
+}
+
+// Registered AFTER presets/legacy so ns-*/nsx- ids (disjoint id space) coexist
+// without shadowing anything — resolution order custom → self lab → registry
+// preserves the web getActiveSkin priority (custom lab > server currentSkin;
+// neon IS the server currentSkin domain).
+for (const ns of ALL_NEON_SKINS) {
+  if (!registry.has(ns.id)) registry.set(ns.id, neonSkinAsset(ns));
 }
 
 export function registerSkinAsset(skin: SkinAsset): void {
